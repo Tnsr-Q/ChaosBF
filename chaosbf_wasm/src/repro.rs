@@ -45,8 +45,8 @@ impl RunManifest {
     pub fn to_json(&self) -> String {
         // Manual JSON serialization (no serde dependency)
         format!(
-            r#"{{"run_id":"{}","timestamp":{},"code_hash":{},"seed":{},"e0":{},"t0":{},"pid_kp":{},"pid_ki":{},"pid_kd":{},"variance_gamma":{}}}"#,
-            self.run_id, self.timestamp, self.code_hash, self.seed,
+            r#"{{"run_id":"{}","timestamp":{},"code_hash":{},"seed":{},"rng_stream_version":{},"e0":{},"t0":{},"pid_kp":{},"pid_ki":{},"pid_kd":{},"variance_gamma":{}}}"#,
+            self.run_id, self.timestamp, self.code_hash, self.seed, crate::rng::RNG_STREAM_VERSION,
             self.e0, self.t0, self.pid_kp, self.pid_ki, self.pid_kd, self.variance_gamma
         )
     }
@@ -264,7 +264,10 @@ mod tests {
         let state = SimState::new(42, 256, 256, vec![b'+', b'+', b'.']);
 
         spine.start_run(&state, "test_run_001".to_string());
-        assert!(spine.manifest.is_some());
+        assert!(spine
+            .export_manifest()
+            .unwrap()
+            .contains(r#""rng_stream_version":2"#));
 
         spine.snapshot(&state);
         assert_eq!(spine.snapshot_count(), 1);

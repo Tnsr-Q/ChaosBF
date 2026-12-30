@@ -1,0 +1,29 @@
+name: Rust and WASM sampling
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  sampling:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: chaosbf_wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check toolchain and native results
+        run: |
+          git rev-parse HEAD
+          rustc --version
+          cargo --version
+          node --version
+          RUST_MIN_STACK=16777216 cargo test --release
+      - name: Verify rebuilt and shipped modules against the same seed table
+        run: |
+          cargo build --release --target wasm32-unknown-unknown
+          node tests/check-wasm.mjs
