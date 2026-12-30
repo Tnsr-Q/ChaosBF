@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
 """
-ChaosBF v3.0: Publication-Grade Thermodynamic, Evolvable Brainfuck
+ChaosBF v3.0 interpreter for self-modifying programs with simulated energy.
 
-Critical fixes from expert analysis:
-- Fixed descriptor computation (post-dump, proper timing)
-- Dual-loop criticality control (PID + variance shaping)
-- Energy-aware crossover (cut at minimal ΔE valleys)
-- EMA-smoothed entropy slope
-- Volatility descriptor for MAP-Elites
-- Landauer cost for information erasure
-- Metropolis acceptance for reversibility
-- Lyapunov divergence estimation
+See chaosbf/docs/v3_measurements.md for batch runs, passive measurements
+and seeded experiments.
 """
 
 import random
+import secrets
 import zlib
 from math import log2, exp
 from typing import List, Optional, Dict, Tuple, Deque
@@ -68,16 +62,7 @@ def ema(value: float, prev_ema: float, alpha: float = 0.2) -> float:
 
 
 class ChaosBFv3:
-    """
-    ChaosBF v3.0 interpreter with publication-grade features.
-    
-    Major upgrades:
-    - Dual-loop criticality control (PID + variance shaping)
-    - Energy-aware crossover
-    - Fixed descriptor computation
-    - Metropolis moves
-    - Lyapunov estimation
-    """
+    """A single v3 interpreter with its own tape, controller and random stream."""
     
     def __init__(
         self,
@@ -118,12 +103,13 @@ class ChaosBFv3:
         use_metropolis: bool = False,
         # Lyapunov estimation
         track_lyapunov: bool = False,
-        verbose: bool = False
+        verbose: bool = False,
+        quiet: Optional[bool] = None
     ):
-        """Initialize ChaosBF v3.0 runtime."""
+        """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
         # Set random seed for reproducibility
-        self.seed = seed if seed is not None else random.randint(0, 2**32-1)
+        self.seed = seed if seed is not None else secrets.randbits(32)
         self.rng = random.Random(self.seed)
         
         self.code = list(code)
@@ -171,6 +157,9 @@ class ChaosBFv3:
         self.T_max = T_max
         self.pid_integral = 0.0
         self.pid_prev_error = 0.0
+        self.pid_p = 0.0
+        self.pid_i = 0.0
+        self.pid_d = 0.0
         
         # Variance shaping (dual-loop control)
         self.use_variance_shaping = use_variance_shaping
@@ -225,13 +214,14 @@ class ChaosBFv3:
         self.pid_ki = 0.05
         self.pid_kd = 0.05
         self._apply_controller_sanity_guard()
-        self.pid_d = 0.0
         
         # Energy window for descriptor computation
         self.E_window_start = E
         self.E_window_steps = 100
+        self.E_window_used = 0.0
         
-        self.verbose = verbose
+        self.quiet = not verbose if quiet is None else quiet
+        self.verbose = verbose and not self.quiet
     
     def sense_entropy(self) -> float:
         """Calculate local entropy using Shannon entropy."""
@@ -247,18 +237,12 @@ class ChaosBFv3:
         for v in window:
             hist[v] = hist.get(v, 0) + 1
         
-        # Shannon entropy with small epsilon to avoid log(0)
+        # Every histogram bin has a positive count. Sensing consumes no VM draws.
         H = 0.0
-        epsilon = 1e-10
         for count in hist.values():
-            if count > 0:
-                p = count / total
-                H -= p * log2(p + epsilon)
-        
-        # Add small Gaussian noise to avoid flat bins
-        H += self.rng.gauss(0, 0.01)
-        
-        return max(0.0, H)
+            p = count / total
+            H -= p * log2(p)
+        return H
     
     def landauer_cost_exact(self, window_before: List[int], window_after: List[int]) -> float:
         """
@@ -700,21 +684,12 @@ class ChaosBFv3:
         self.prev_K = current_K
     
     def compute_descriptors(self) -> Dict[str, float]:
-        """
-        Compute behavioral descriptors AFTER phenotype operations.
-        
-        CRITICAL FIX: This must be called after % dump and compression.
-        """
-        # Energy used in window
-        E_used = abs(self.E_window_start - self.E)
-        if self.steps_executed % self.E_window_steps == 0:
-            self.E_window_start = self.E
-        
+        """Read descriptors for the last completed tick without advancing the window."""
         # Complexity of current output
         K_output = K(self.O)
         
         # Info per energy (incremental)
-        info_per_energy = self.dK_dt_ema / max(1.0, E_used / self.E_window_steps)
+        info_per_energy = self.dK_dt_ema / max(1.0, self.E_window_used / self.E_window_steps)
         
         # Entropy slope (EMA-smoothed)
         entropy_slope = self.dS_dt_ema
@@ -828,8 +803,6 @@ class ChaosBFv3:
             self.learn()
             
         elif op == '!':
-            # Compute fitness AFTER operations
-            descriptors = self.compute_descriptors()
             # Elite score: reward output complexity per unit of energy *spent*.
             # Energy spent is (E_initial - E); clamp to avoid div-by-zero or
             # crediting energy gains.  The old formula used |E - E_initial| in
@@ -839,7 +812,7 @@ class ChaosBFv3:
             # expected and only the *efficiency* matters, with a much lower
             # promotion bar (0.01 instead of 1.0).
             energy_spent = max(1.0, self.E_initial - self.E)
-            score = descriptors['K_output'] / (1 + energy_spent / self.E_initial)
+            score = K(self.O) / (1 + energy_spent / self.E_initial)
             if score > 0.01:
                 self.elite.append(''.join(self.code))
                 
@@ -855,13 +828,14 @@ class ChaosBFv3:
         elif op == '}':
             pass
             
-        elif op == '#':
+        elif op == '#' and not self.quiet:
             F = self.free_energy()
             lam = self.branching_factor()
             print(f"E={self.E:.1f} T={self.T:.2f} S={self.S:.2f} F={F:.2f} λ~{lam:.2f}")
             
         elif op == '%':
-            print(self.O)
+            if not self.quiet:
+                print(self.O)
             # Update descriptors AFTER dump
             self.update_temporal_derivatives()
             self.O = ""
@@ -881,6 +855,12 @@ class ChaosBFv3:
         # Update temporal derivatives periodically
         if self.steps_executed % 10 == 0:
             self.update_temporal_derivatives()
+
+        # Keep the completed window's usage visible on the boundary tick.
+        # The next step measures a fresh partial window from this baseline.
+        self.E_window_used = abs(self.E_window_start - self.E)
+        if self.steps_executed % self.E_window_steps == 0:
+            self.E_window_start = self.E
         
         return True
     
@@ -901,11 +881,11 @@ class ChaosBFv3:
             self.step()
             steps -= 1
         
-        print("\n=== HALT ===")
-        self.print_stats()
-        
-        if self.O:
-            print(f"\nFinal Output: {self.O}")
+        if not self.quiet:
+            print("\n=== HALT ===")
+            self.print_stats()
+            if self.O:
+                print(f"\nFinal Output: {self.O}")
         
         return self.O
     
@@ -944,7 +924,7 @@ class ChaosBFv3:
             'entropy': self.S,
             'free_energy': self.free_energy(),
             'branching_factor': self.branching_factor(),
-            'lambda_volatility': self.lambda_volatility_estimate(),
+            'lambda_volatility': descriptors['volatility'],
             'steps': self.steps_executed,
             'mutations': self.mutations,
             'mutations_wild': self.mutations_wild,
@@ -957,7 +937,7 @@ class ChaosBFv3:
             'genome_bank_size': len(self.G),
             'elite_count': len(self.elite),
             'output_length': len(self.O),
-            'output_complexity': K(self.O),
+            'output_complexity': descriptors['K_output'],
             'dS_dt_ema': self.dS_dt_ema,
             'dK_dt_ema': self.dK_dt_ema,
             'pid_p': self.pid_p,
@@ -985,7 +965,7 @@ def main():
     """Command-line interface for ChaosBF v3.0."""
     import argparse
     
-    parser = argparse.ArgumentParser(description='ChaosBF v3.0: Publication-Grade Thermodynamic Brainfuck')
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('code', help='Program code')
     parser.add_argument('--energy', type=float, default=200.0)
     parser.add_argument('--temp', type=float, default=0.5)
@@ -994,7 +974,10 @@ def main():
     parser.add_argument('--no-pid', action='store_true')
     parser.add_argument('--no-variance', action='store_true')
     parser.add_argument('--metropolis', action='store_true')
-    parser.add_argument('--verbose', action='store_true')
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--verbose', action='store_true')
+    output.add_argument('--quiet', action='store_true', help='Suppress all VM output')
+    output.add_argument('--json', action='store_true', help='Print only the final stats as JSON')
     
     args = parser.parse_args()
     
@@ -1006,10 +989,13 @@ def main():
         use_pid=not args.no_pid,
         use_variance_shaping=not args.no_variance,
         use_metropolis=args.metropolis,
-        verbose=args.verbose
+        verbose=args.verbose,
+        quiet=args.quiet or args.json
     )
     
     cbf.run(steps=args.steps)
+    if args.json:
+        print(json.dumps(cbf.get_stats(), allow_nan=False))
 
 
 if __name__ == '__main__':

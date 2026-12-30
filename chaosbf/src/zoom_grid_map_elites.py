@@ -8,9 +8,8 @@ Delivers 10-100× coverage increase at same computational budget.
 Key innovation: Start coarse (4 bins/dim), recursively subdivide hot cells using k-d tree.
 """
 
-import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
-from chaosbf_v3 import ChaosBFv3
+from chaosbf_v3 import ChaosBFv3, SAFE_OPS
+from rng_streams import Stream
 import numpy as np
 from typing import Dict, Tuple, List, Optional
 from dataclasses import dataclass, field
@@ -141,9 +140,11 @@ class EmitterCurriculum:
     Late: random 20%, lineage 50%, goal-aware 30%
     """
     
-    def __init__(self, tau_low: float = 0.01, tau_high: float = 0.05):
+    def __init__(self, tau_low: float = 0.01, tau_high: float = 0.05,
+                 rng: Optional[np.random.Generator] = None):
         self.tau_low = tau_low
         self.tau_high = tau_high
+        self.rng = rng if rng is not None else np.random.default_rng()
         
         self.schedules = {
             'early': {'random': 0.4, 'lineage': 0.4, 'goal_aware': 0.2},
@@ -161,9 +162,8 @@ class EmitterCurriculum:
     
     def get_emitter_type(self) -> str:
         """Sample emitter type from current schedule."""
-        import random
         schedule = self.schedules[self.current_schedule]
-        r = random.random()
+        r = self.rng.random()
         
         if r < schedule['random']:
             return 'random'
@@ -218,6 +218,8 @@ class ZoomGridMAPElites:
         self.improvement_delta = improvement_delta
         self.steps_per_eval = steps_per_eval
         self.seed = seed
+        self.rng = Stream.SELECTION.generator(seed)
+        self.mutation_rng = Stream.MUTATION.generator(seed)
         
         # Initialize root node (entire descriptor space)
         initial_bounds = np.array([[-3.0, 3.0] for _ in range(n_dims)])
@@ -233,7 +235,7 @@ class ZoomGridMAPElites:
         self.next_ancestor_id = 0
         
         # Emitter curriculum
-        self.emitter_curriculum = EmitterCurriculum()
+        self.emitter_curriculum = EmitterCurriculum(rng=self.rng)
     
     def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> Tuple[float, np.ndarray]:
         """Evaluate genome and return fitness + descriptors."""
@@ -260,8 +262,8 @@ class ZoomGridMAPElites:
             stats['info_per_energy'] * 2 - 1,  # Normalized to [-1, 1]
             stats['entropy_slope'] * 2,  # Scaled
             stats['volatility'] * 10,  # Scaled
-            np.random.randn(),  # Placeholder for AURORA dim 1
-            np.random.randn()   # Placeholder for AURORA dim 2
+            # Reserve the legacy slots without injecting noise into measurements.
+            0.0, 0.0
         ])
         
         self.evaluations += 1
@@ -321,8 +323,6 @@ class ZoomGridMAPElites:
         verbose: bool = True
     ):
         """Run zoom-grid MAP-Elites evolution."""
-        import random
-        
         if verbose:
             print("="*80)
             print("Zoom-Grid MAP-Elites: Coarse-to-Fine Adaptive Resolution")
@@ -355,14 +355,14 @@ class ZoomGridMAPElites:
             
             if emitter_type == 'random':
                 # Random selection
-                parent_leaf = random.choice(all_leaves)
+                parent_leaf = all_leaves[self.rng.integers(len(all_leaves))]
             elif emitter_type == 'lineage':
                 # Weighted by elite count (lineage diversity)
                 leaf_weights = [len(leaf.elites) for leaf in all_leaves]
                 if sum(leaf_weights) == 0:
                     break
                 leaf_weights = np.array(leaf_weights) / sum(leaf_weights)
-                parent_leaf = np.random.choice(all_leaves, p=leaf_weights)
+                parent_leaf = all_leaves[self.rng.choice(len(all_leaves), p=leaf_weights)]
             else:  # goal_aware
                 # Sample from low-density regions (under-explored)
                 leaf_densities = [len(leaf.elites) for leaf in all_leaves]
@@ -372,12 +372,12 @@ class ZoomGridMAPElites:
                 if sum(leaf_weights) == 0:
                     break
                 leaf_weights = np.array(leaf_weights) / sum(leaf_weights)
-                parent_leaf = np.random.choice(all_leaves, p=leaf_weights)
+                parent_leaf = all_leaves[self.rng.choice(len(all_leaves), p=leaf_weights)]
             
             if not parent_leaf.elites:
                 continue
             
-            parent = random.choice(parent_leaf.elites).genome
+            parent = parent_leaf.elites[self.rng.integers(len(parent_leaf.elites))].genome
             
             # Create offspring
             offspring = self._mutate(parent, rate=0.1)
@@ -424,13 +424,10 @@ class ZoomGridMAPElites:
     
     def _mutate(self, genome: str, rate: float = 0.1) -> str:
         """Mutate genome."""
-        import random
-        from chaosbf_v3 import SAFE_OPS
-        
         code = list(genome)
         for i in range(len(code)):
-            if random.random() < rate:
-                code[i] = random.choice(SAFE_OPS)
+            if self.mutation_rng.random() < rate:
+                code[i] = SAFE_OPS[self.mutation_rng.integers(len(SAFE_OPS))]
         
         return ''.join(code)
     

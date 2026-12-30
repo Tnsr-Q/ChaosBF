@@ -9,9 +9,8 @@ Combines:
 With increased bins (16 per dimension) and descriptor whitening for better coverage.
 """
 
-import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
-from chaosbf_v3 import ChaosBFv3
+from chaosbf_v3 import ChaosBFv3, SAFE_OPS
+from rng_streams import Stream
 from aurora import AURORADescriptors
 from map_elites_v31 import DescriptorWhitener, AdaptiveEmitterScheduler, Elite
 import numpy as np
@@ -55,6 +54,8 @@ class AURORAMAPElites:
         self.bins_per_dim = bins_per_dim
         self.steps_per_eval = steps_per_eval
         self.seed = seed
+        self.rng = Stream.SELECTION.generator(seed)
+        self.mutation_rng = Stream.MUTATION.generator(seed)
         self.use_whitening = use_whitening
         self.use_adaptive_emitters = use_adaptive_emitters
         
@@ -209,8 +210,6 @@ class AURORAMAPElites:
         verbose: bool = True
     ):
         """Run AURORA-MAP-Elites evolution."""
-        import random
-        
         if verbose:
             print("="*80)
             print("AURORA-MAP-Elites: 6D Behavior Space")
@@ -244,14 +243,14 @@ class AURORAMAPElites:
                 mutation_rate = 0.1
             
             # Select parent
-            if self.grid and random.random() < novelty_ratio:
+            if self.grid and self.rng.random() < novelty_ratio:
                 # Novelty selection
-                parent = random.choice(list(self.grid.values())).genome
+                parent = self.rng.choice(list(self.grid.values())).genome
             elif self.grid:
                 # Random selection
-                parent = random.choice(list(self.grid.values())).genome
+                parent = self.rng.choice(list(self.grid.values())).genome
             else:
-                parent = random.choice(initial_genomes)
+                parent = self.rng.choice(initial_genomes)
             
             # Create offspring
             offspring = self._mutate(parent, mutation_rate)
@@ -295,13 +294,10 @@ class AURORAMAPElites:
     
     def _mutate(self, genome: str, rate: float = 0.1) -> str:
         """Mutate genome."""
-        import random
-        from chaosbf_v3 import SAFE_OPS
-        
         code = list(genome)
         for i in range(len(code)):
-            if random.random() < rate:
-                code[i] = random.choice(SAFE_OPS)
+            if self.mutation_rng.random() < rate:
+                code[i] = SAFE_OPS[self.mutation_rng.integers(len(SAFE_OPS))]
         
         return ''.join(code)
     

@@ -6,6 +6,7 @@ Auto-tags elites based on Lyapunov CI and routes emitters to surf the edge.
 """
 
 import numpy as np
+from rng_streams import Stream
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass
 
@@ -50,14 +51,16 @@ class EdgeBandRouter:
     Focusing emitters here explores the most interesting dynamics.
     """
     
-    def __init__(self, marginal_weight: float = 2.0):
+    def __init__(self, marginal_weight: float = 2.0, seed: Optional[int] = None):
         """
         Initialize edge-band router.
         
         Args:
             marginal_weight: Weight multiplier for marginal elites
+            seed: Local parent selection seed
         """
         self.marginal_weight = marginal_weight
+        self.rng = Stream.ROUTING.generator(seed)
         self.stats = {
             'critical_stable': 0,
             'critical_chaotic': 0,
@@ -116,9 +119,9 @@ class EdgeBandRouter:
         if strategy == 'marginal_only':
             marginal = [e for e in elites if e.tag == 'marginal']
             if marginal:
-                return np.random.choice(marginal)
+                return self.rng.choice(marginal)
             # Fallback to all elites if no marginal
-            return np.random.choice(elites)
+            return self.rng.choice(elites)
         
         elif strategy == 'marginal_weighted':
             # Weight marginal elites higher
@@ -132,10 +135,10 @@ class EdgeBandRouter:
             weights = np.array(weights)
             weights /= weights.sum()
             
-            return np.random.choice(elites, p=weights)
+            return self.rng.choice(elites, p=weights)
         
         else:  # uniform
-            return np.random.choice(elites)
+            return self.rng.choice(elites)
     
     def get_stats(self) -> Dict:
         """Get edge-band statistics."""
@@ -177,7 +180,7 @@ def main():
         '+[>+<-];.'
     ]
     
-    router = EdgeBandRouter(marginal_weight=2.0)
+    router = EdgeBandRouter(marginal_weight=2.0, seed=42)
     estimator = LyapunovEstimator()
     
     print("Estimating Lyapunov exponents and tagging elites...")
@@ -201,7 +204,7 @@ def main():
             lyapunov=result['lambda_lyap'],
             ci_low=result['ci_low'],
             ci_high=result['ci_high'],
-            descriptors=np.random.randn(4)  # Placeholder
+            descriptors=np.zeros(4)  # Placeholder
         )
         
         tagged_elites.append(elite)
