@@ -9,9 +9,8 @@ descriptors cannot see.
 Reference: "AURORA: Autonomous Robotic Unsupervised Reinforcement Learning via Autoencoders"
 """
 
-import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
-from chaosbf_v3 import ChaosBFv3, K
+from chaosbf_v3 import ChaosBFv3
+from rng_streams import Stream
 import numpy as np
 from typing import List, Tuple, Dict, Optional
 import json
@@ -41,21 +40,22 @@ class TinyAutoencoder:
         self.hidden_dim = hidden_dim
         self.lr = learning_rate
         
-        # Set random seed
-        if seed is not None:
-            np.random.seed(seed)
+        # Preserve the seeded initialization sequence without reseeding NumPy.
+        # Sampling for the reported contrastive loss must not affect training.
+        self.rng = np.random.RandomState(seed)
+        self.diagnostic_rng = Stream.DIAGNOSTICS.generator(seed)
         
         # Initialize weights (Xavier initialization)
-        self.W_enc1 = np.random.randn(input_dim, hidden_dim) * np.sqrt(2.0 / input_dim)
+        self.W_enc1 = self.rng.randn(input_dim, hidden_dim) * np.sqrt(2.0 / input_dim)
         self.b_enc1 = np.zeros(hidden_dim)
         
-        self.W_enc2 = np.random.randn(hidden_dim, latent_dim) * np.sqrt(2.0 / hidden_dim)
+        self.W_enc2 = self.rng.randn(hidden_dim, latent_dim) * np.sqrt(2.0 / hidden_dim)
         self.b_enc2 = np.zeros(latent_dim)
         
-        self.W_dec1 = np.random.randn(latent_dim, hidden_dim) * np.sqrt(2.0 / latent_dim)
+        self.W_dec1 = self.rng.randn(latent_dim, hidden_dim) * np.sqrt(2.0 / latent_dim)
         self.b_dec1 = np.zeros(hidden_dim)
         
-        self.W_dec2 = np.random.randn(hidden_dim, input_dim) * np.sqrt(2.0 / hidden_dim)
+        self.W_dec2 = self.rng.randn(hidden_dim, input_dim) * np.sqrt(2.0 / hidden_dim)
         self.b_dec2 = np.zeros(input_dim)
         
         # Training history
@@ -182,7 +182,7 @@ class TinyAutoencoder:
         
         for epoch in range(epochs):
             # Shuffle data
-            indices = np.random.permutation(n_samples)
+            indices = self.rng.permutation(n_samples)
             X_shuffled = X[indices]
             
             epoch_loss = 0.0
@@ -197,7 +197,7 @@ class TinyAutoencoder:
                 total_loss = recon_loss
                 
                 # Add temporal contrastive loss
-                if use_contrastive and i < n_samples - batch_size:
+                if use_contrastive and n_samples > 2 * batch_size and i < n_samples - batch_size:
                     # Get temporal neighbors (next batch)
                     batch_next = X_shuffled[i+batch_size:i+2*batch_size]
                     if len(batch_next) > 0:
@@ -208,9 +208,9 @@ class TinyAutoencoder:
                         # For each anchor, use next as positive
                         for j in range(min(len(z_current), len(z_next))):
                             # Negatives: random samples from other batches
-                            neg_indices = np.random.choice(
+                            neg_indices = self.diagnostic_rng.choice(
                                 [k for k in range(n_samples) if k < i or k >= i+2*batch_size],
-                                size=min(5, max(1, n_samples - 2*batch_size)),
+                                size=min(5, n_samples - 2*batch_size),
                                 replace=False
                             )
                             z_negatives = [self.encode(X_shuffled[k:k+1])[0] for k in neg_indices]
@@ -350,7 +350,7 @@ class AURORADescriptors:
                 genome,
                 E=E,
                 T=T,
-                seed=self.seed + i if self.seed else None,
+                seed=self.seed + i if self.seed is not None else None,
                 use_pid=True,
                 use_variance_shaping=True,
                 verbose=False
@@ -391,13 +391,13 @@ class AURORADescriptors:
         if verbose:
             print(f"Training complete. Final loss: {self.ae.losses[-1]:.6f}")
     
-    def compute_descriptors(self, cbf: ChaosBFv3, track_coverage: bool = True) -> Tuple[float, float]:
+    def compute_descriptors(self, cbf: ChaosBFv3, track_coverage: bool = False) -> Tuple[float, float]:
         """
         Compute learned behavioral descriptors for a ChaosBF run.
         
         Args:
             cbf: ChaosBF instance
-            track_coverage: Whether to track latent samples for coverage analysis
+            track_coverage: Opt in to recording this sample for coverage analysis
         
         Returns:
             (latent_dim_1, latent_dim_2)

@@ -8,9 +8,8 @@ to optimize criticality control performance.
 Objective: Minimize deviation from λ = 1.0 while maintaining low volatility.
 """
 
-import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
 from chaosbf_v3 import ChaosBFv3
+from rng_streams import Stream
 import numpy as np
 from typing import Dict, Tuple, List
 import json
@@ -47,6 +46,7 @@ class PIDAutotuner:
         self.T_initial = T_initial
         self.steps_per_eval = steps_per_eval
         self.seed = seed
+        self.rng = Stream.TUNING.generator(seed)
         
         # CMA-ES parameters
         self.n_params = 4  # kp, ki, kd, gamma
@@ -148,7 +148,7 @@ class PIDAutotuner:
             
             for _ in range(self.population_size):
                 # Sample from multivariate Gaussian
-                sample = mean + self.sigma * np.random.randn(self.n_params) @ np.linalg.cholesky(C).T
+                sample = mean + self.sigma * self.rng.standard_normal(self.n_params) @ np.linalg.cholesky(C).T
                 
                 # Evaluate
                 obj = self.evaluate(sample)

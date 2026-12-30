@@ -10,12 +10,12 @@ Publication-hard reproducibility:
 """
 
 import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
 from chaosbf_v3 import ChaosBFv3
 import numpy as np
 import hashlib
 import json
 import os
+import secrets
 from typing import Dict, List, Optional
 from dataclasses import dataclass, asdict
 from datetime import datetime
@@ -107,7 +107,8 @@ class ReproSpine:
     def _generate_run_id(self) -> str:
         """Generate unique run ID."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        random_suffix = np.random.randint(1000, 9999)
+        # Run IDs are metadata, independent of seeded experiments.
+        random_suffix = 1000 + secrets.randbelow(9000)
         return f"{timestamp}_{random_suffix}"
     
     def _compute_code_hash(self, code) -> str:
