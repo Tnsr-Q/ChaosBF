@@ -6,3 +6,7 @@ rustflags = [
   "-C", "link-arg=--initial-memory=33554432",
   "-C", "link-arg=--max-memory=268435456",
 ]
+
+# Native tests initialize large inline SimState buffers on test threads.
+[env]
+RUST_MIN_STACK = "16777216"

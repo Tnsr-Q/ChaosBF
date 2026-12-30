@@ -43,7 +43,7 @@ void init_sim(
 )
 ```
 
-Initializes the simulation state. Must be called before any other function.
+Initializes the simulation state. Call this before stepping or reading simulation state.
 
 **Parameters:**
 - `seed`: RNG seed for deterministic runs
@@ -92,7 +92,7 @@ Returns pointer to 20-element float array:
 | 2 | t | Current temperature |
 | 3 | s | Current entropy |
 | 4 | f | Free energy (F = E - TS) |
-| 5 | lambda_hat | Branching factor estimate |
+| 5 | lambda_hat | Hit frequency for the first 200 `{` trials, updated every ten steps. Defaults to 1 before the first sample. |
 | 6 | mutations | Total mutations performed |
 | 7 | replications | Total replications |
 | 8 | crossovers | Total crossover operations |
@@ -212,14 +212,17 @@ int32_t self_check()
 
 Call after `init_sim` to validate setup. If returns `0`, halt simulation and report error.
 
-## Determinism Guarantees
+## Seeded runs
 
-- Same seed → identical simulation
-- All RNG seeded with user-provided seed
-- No external entropy sources
-- Single-threaded execution model
+The additive export `uint32_t rng_stream_version()` returns 2 even before
+initialization. Pass a 64-bit seed to `init_sim` as a JavaScript BigInt,
+including `0n` for seed zero. Record the stream version and seed together.
+Older modules with no version export used a biased stream and give different
+trajectories for the same seed.
 
-**Reproducibility Test**: Run with seed=12345, first 100 steps should produce identical metrics array.
+See the [native and WASM verification results](RNG_VERIFICATION.md) for
+branch sampling. They cover the direct ABI with both controllers disabled.
+The Python VM uses a separate generator.
 
 ## Error Handling
 

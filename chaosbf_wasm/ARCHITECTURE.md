@@ -253,15 +253,14 @@ Rewind:
 
 ### rng.rs (PCG)
 
-**Purpose**: Fast, deterministic, high-quality RNG (zero dependencies).
+Stream version 2 uses PCG-XSH-RR 64/32 with the caller's seed as
+`initstate` and sequence 54. Each output rotates a truncated 32-bit
+word derived from the **old** state. Two consecutive words form a
+64-bit value, high word first. Floating-point samples use the top 24
+or 53 bits. Bounded integers use rejection sampling.
 
-**Algorithm**: Permuted Congruential Generator (PCG-XSH-RR)
-```rust
-state = state * MUL + inc
-xorshift = ((state >> 18) ^ state) >> 27
-rot = state >> 59
-output = (xorshift >> rot) | (xorshift << ((-rot) & 31))
-```
+See [RNG verification](RNG_VERIFICATION.md) for the stream definition,
+known answers and branch trial results.
 
 ## Python ↔ WASM Relationship
 
@@ -280,7 +279,7 @@ output = (xorshift >> rot) | (xorshift << ((-rot) & 31))
    - Optimize hot loops
 
 3. **Validate Parity**:
-   - Same seed → identical outputs
+   - Compare stochastic distributions across the distinct Python and Rust streams
    - Compare metrics arrays
    - Regression tests
 

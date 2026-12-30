@@ -67,6 +67,12 @@ where
 // Core Simulation Interface
 // ============================================================================
 
+/// Identifies the seeded random stream independently of the simulation ABI.
+#[no_mangle]
+pub extern "C" fn rng_stream_version() -> u32 {
+    crate::rng::RNG_STREAM_VERSION
+}
+
 #[no_mangle]
 pub extern "C" fn init_sim(
     seed: u64,
@@ -443,4 +449,35 @@ pub extern "C" fn self_check() -> i32 {
 
         1  // Pass
     })
+}
+
+#[test]
+fn branch_hits_match_pcg32_reference() {
+    const PROGRAM: [u8; 100] = [b'{'; 100];
+    let mut rows = include_str!("../tests/branch_hits.csv").lines().skip(1);
+    let mut totals = [0; 3];
+    for seed in 0..256 {
+        let mut row = rows.next().unwrap().split(',');
+        assert_eq!(row.next().unwrap().parse::<u64>().unwrap(), seed);
+        for (i, t) in [0.01, 0.5, 2.0].into_iter().enumerate() {
+            init_sim(seed, 256, 256, PROGRAM.as_ptr(), PROGRAM.len(), 10_000.0, t);
+            set_pid_params(0.0, 0.0, 0.0, false);
+            set_variance_shaping(0.0, false);
+            step_sim(100);
+
+            // SAFETY: get_metrics_ptr provides 20 initialized floats. Copy them
+            // before the next call. This is the only native test using METRICS.
+            let metrics = unsafe { get_metrics_ptr().cast::<[f32; 20]>().read() };
+            assert_eq!(metrics[0], 100.0);
+            assert_eq!(metrics[2], t);
+            let hits = row.next().unwrap().parse::<u32>().unwrap();
+            assert_eq!(metrics[5], hits as f32 / 100.0, "seed={seed}, T={t}");
+            totals[i] += hits;
+        }
+    }
+    assert!(rows.next().is_none());
+    for (hits, expected) in totals.into_iter().zip([0.304, 0.5, 0.9]) {
+        let rate = f64::from(hits) / 25_600.0;
+        assert!((rate - expected).abs() <= 0.02, "{rate} vs {expected}");
+    }
 }
