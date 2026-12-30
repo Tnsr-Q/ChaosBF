@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> Phase 1 is under review and Phase 2 remains open.
+> The comparisons below lack evidence at matched evaluation budgets.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF v4.0: Complete System - All Phases Implemented
 
 **Version:** 4.0.0  

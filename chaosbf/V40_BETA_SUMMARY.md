@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> Phase 2 remains open and deferred.
+> The presence of helper methods does not establish end-to-end behavior.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF v4.0-beta: Phase 2 Advanced Features Complete
 
 **Version:** 4.0.0-beta  

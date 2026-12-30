@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> The merge recommendation below concerns an earlier branch.
+> The shipped demo remains experimental pending browser verification.
+> See the [current release status and evidence policy](README.md).
+
 # Pre-Merge Gauntlet Report
 **Branch**: `claude/session-011CUZCT69dwPnv8Fgq7xY65`
 **Date**: 2025-10-29

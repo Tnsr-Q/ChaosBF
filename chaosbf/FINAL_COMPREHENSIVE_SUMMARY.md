@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> Phase 1 is under review. The performance and validation
+> claims below are unverified.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF: Complete System Summary & Implementation Status
 
 **Version:** 4.0-alpha (Production + Phase 1 Complete)  
