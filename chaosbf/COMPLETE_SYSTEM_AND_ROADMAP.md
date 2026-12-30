@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> The roadmap and benchmark claims below predate the
+> Phase 1 review. Phase 2 remains open.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF: Complete System + Frontier Roadmap
 
 **Version:** 3.3.0 (Production) → 4.0.0 (Frontier Roadmap)  

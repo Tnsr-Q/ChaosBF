@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> This build record applies to an earlier artifact.
+> The shipped demo remains experimental pending verification.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF WASM Build - SUCCESS ✅
 
 ## Build Complete

@@ -1,15 +1,14 @@
-//! ChaosBF v4.0.1 WASM - Complete thermodynamic evolution platform
+//! Experimental Rust/WASM interpreter for ChaosBF.
 //!
-//! Features all Phase 2 and 3 advanced capabilities:
-//! - AURORA learned descriptors with InfoNCE contrastive loss
-//! - Lyapunov estimation with bootstrap CI
-//! - Edge-band routing (marginal elite selection)
-//! - Island ecology (multi-population speciation)
-//! - Reproducibility spine (snapshots & manifests)
-//! - Critic-in-the-loop (self-bootstrapping semantics)
-//! - PID + variance shaping dual-loop control
-//! - Metropolis MCMC acceptance
-//! - Landauer-exact costing
+//! The Python v3 quick start exercises a separate interpreter. This crate uses
+//! the same 22 symbols with differences in costs, output and program edits.
+//! Energy is simulated. The branch metric records hit frequency for `{` trials,
+//! independent of Lyapunov analysis. Replications count genome bank copies.
+//!
+//! Phase 1 is under review. Temporal descriptor training, divergence-based
+//! routing and window entropy accounting remain open Phase 2 work.
+//! See the [release tracker](https://github.com/Tnsr-Q/ChaosBF/issues/11)
+//! for the verification status of the runtime and browser demo.
 
 #![allow(clippy::manual_range_contains)]
 #![allow(clippy::unnecessary_cast)]

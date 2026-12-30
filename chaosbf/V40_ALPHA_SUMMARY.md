@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> All four Phase 1 features are under review.
+> The coverage and acceptance figures below lack matched, measured runs.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF v4.0-alpha: Phase 1 High-Impact Upgrades Complete
 
 **Version:** 4.0.0-alpha  

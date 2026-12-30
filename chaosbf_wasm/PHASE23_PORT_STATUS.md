@@ -1,3 +1,8 @@
+> **Historical report · 2026-12-30**
+> The Rust/WASM port is experimental.
+> Phase 2 remains open and parity with Python is unverified.
+> See the [current release status and evidence policy](../README.md).
+
 # ChaosBF Phase 2/3 Rust/WASM Port - Status Report
 
 ## ✅ COMPLETED: Comprehensive Feature Port

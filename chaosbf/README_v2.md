@@ -1,6 +1,10 @@
+> **Historical interpreter guide · 2026-12-30**
+> These instructions and operator descriptions predate Python v3.
+> Use the [current quick start and reference](../README.md#quick-start).
+
 # ChaosBF v2.0: A Production-Grade Thermodynamic, Evolvable Language
 
-![MAP-Elites Grid](/home/ubuntu/chaosbf/output/map_elites_visualization.png)
+![MAP-Elites Grid](output/map_elites_visualization.png)
 
 **ChaosBF (CBF) v2.0** is a research-grade implementation of a thermodynamic, evolvable Brainfuck derivative. It is designed to operate at the "edge of chaos," a regime where computation can exhibit both order and unpredictability, fostering open-ended learning and emergent behavior. This version incorporates significant upgrades for correctness, robustness, and advanced research capabilities, elevating it from a conceptual toy to a state-of-the-art laboratory for studying artificial life and complex adaptive systems.
 

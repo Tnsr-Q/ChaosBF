@@ -1,6 +1,10 @@
+> **Historical interpreter guide · 2026-12-30**
+> These instructions and operator descriptions predate Python v3.
+> Use the [current quick start and reference](../README.md#quick-start).
+
 # ChaosBF: A Thermodynamic, Evolvable Brainfuck
 
-![Thermodynamics Plot](/home/ubuntu/chaosbf/output/demo_thermodynamics.png)
+![Thermodynamics Plot](output/demo_thermodynamics.png)
 
 **ChaosBF (CBF)** is a derivative of the esoteric programming language Brainfuck, extended with concepts from thermodynamics, evolution, and complex systems. It is designed to operate at the "edge of chaos," a regime where computation can exhibit both order and unpredictability, fostering open-ended learning and emergent behavior.
 
