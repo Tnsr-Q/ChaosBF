@@ -1,5 +1,6 @@
 #!/bin/bash
 # Verification script for ChaosBF environment setup
+cd "$(dirname "$0")" || exit 1
 
 echo "=========================================="
 echo "ChaosBF Environment Verification"
@@ -52,47 +53,25 @@ echo "  $CARGO_VERSION"
 if [[ "$RUSTC_VERSION" == *"1.90.0"* ]]; then
     echo "✓ Correct Rust version (1.90.0)"
 else
-    echo "⚠ Warning: Expected Rust 1.90.0, but found: $RUSTC_VERSION"
+    echo "❌ Expected Rust 1.90.0, but found: $RUSTC_VERSION"
+    exit 1
 fi
 echo ""
 
-# Check wasm32 targets
-echo "Checking wasm32 targets..."
-TARGETS_FOUND=0
-
-if rustup target list | grep -q "wasm32-wasip1-threads (installed)"; then
-    echo "  ✓ wasm32-wasip1-threads"
-    TARGETS_FOUND=$((TARGETS_FOUND + 1))
-else
-    echo "  ❌ wasm32-wasip1-threads not installed"
+echo "Checking browser WASM build and test prerequisites..."
+if ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
+    echo "❌ Run rustup target add wasm32-unknown-unknown"
+    exit 1
 fi
-
-if rustup target list | grep -q "wasm32-wasip2 (installed)"; then
-    echo "  ✓ wasm32-wasip2"
-    TARGETS_FOUND=$((TARGETS_FOUND + 1))
-else
-    echo "  ❌ wasm32-wasip2 not installed"
-fi
-
-if rustup target list | grep -q "wasm32v1-none (installed)"; then
-    echo "  ✓ wasm32v1-none"
-    TARGETS_FOUND=$((TARGETS_FOUND + 1))
-else
-    echo "  ❌ wasm32v1-none not installed"
-fi
-
-if [ $TARGETS_FOUND -eq 3 ]; then
-    echo "✓ All required wasm32 targets installed"
-else
-    echo "⚠ Warning: Only $TARGETS_FOUND/3 wasm32 targets installed"
-    echo "  The rust-toolchain.toml should auto-install them when you enter the directory"
+if ! node --version; then
+    echo "❌ Install Node.js to check the rebuilt and shipped modules."
+    exit 1
 fi
 echo ""
 
 # Test ChaosBF
 echo "Testing ChaosBF interpreter..."
-cd chaosbf 2>/dev/null || cd .
-TEST_OUTPUT=$(python3 src/chaosbf.py "++." --energy 10 --steps 10 2>&1)
+TEST_OUTPUT=$(python3 chaosbf/src/chaosbf_v3.py "++." --seed 0 --energy 10 --steps 3 2>&1)
 if [ $? -eq 0 ]; then
     echo "✓ ChaosBF interpreter working"
 else
@@ -106,5 +85,4 @@ echo "=========================================="
 echo "✓ Environment verification complete!"
 echo "=========================================="
 echo ""
-echo "All dependencies are correctly installed."
-echo "You can now run ChaosBF programs!"
+echo "Python smoke test and WASM prerequisite checks passed."

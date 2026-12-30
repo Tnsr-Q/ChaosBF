@@ -1,101 +1,51 @@
-# Environment Setup for ChaosBF
+# ChaosBF development environment
 
-This document describes the dependencies and toolchain requirements for the ChaosBF project.
+Run these commands from the repository root. The Python interpreter can run
+independently of the experimental Rust/WASM demo.
 
-## Quick Verification
+## Python
 
-To verify your environment is correctly set up, run:
+Use Python 3.12 for the setup tested here. The package requirements are in
+[requirements.txt](requirements.txt).
 
-```bash
-./verify-environment.sh
+```sh
+python3 -m venv venv
+. venv/bin/activate
+python -m pip install -r requirements.txt
+python chaosbf/src/chaosbf_v3.py '++++++++[>++++++++<-]>+.,' --seed 42 --energy 500 --steps 109
 ```
 
-This will check all dependencies and confirm everything is working correctly.
+Look for `Steps: 109` and `Final Output: A`. The legacy
+`chaosbf/quickstart.sh` assumes a machine-specific path and uses an older VM.
 
-## Python Dependencies
+## Rust and browser WASM
 
-ChaosBF is primarily a Python project requiring Python 3.8 or higher.
+Install [rustup](https://rustup.rs/) and [Node.js](https://nodejs.org/)
+(tested with Node 24). Running Cargo under rustup in the checkout uses
+[rust-toolchain.toml](rust-toolchain.toml), which pins Rust 1.90.0.
+The browser module requires `wasm32-unknown-unknown`. The other configured
+targets (`wasm32-wasip1-threads`, `wasm32-wasip2` and `wasm32v1-none`) are
+optional for this build.
 
-### Installation
-
-```bash
-pip install -r requirements.txt
-```
-
-### Required Packages
-- `numpy>=1.24.0` - For numerical computations
-- `matplotlib>=3.7.0` - For visualization
-
-## Rust Toolchain
-
-The project uses Rust 1.90.0 for potential WebAssembly compilation and performance-critical components.
-
-### Rust Version
-- rustc: 1.90.0 (1159e78c4 2025-09-14)
-- cargo: 1.90.0 (840b83a10 2025-07-30)
-
-### WebAssembly Targets
-
-The following wasm32 targets are configured:
-- `wasm32-wasip1-threads` - WASI Preview 1 with thread support
-- `wasm32-wasip2` - WASI Preview 2
-- `wasm32v1-none` - Bare WebAssembly without WASI
-
-### Installing Rust and Targets
-
-If you need to install Rust and the WebAssembly targets:
-
-```bash
-# Install rustup (if not already installed)
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-
-# The rust-toolchain.toml file will automatically configure the correct version
-# and targets when you enter the project directory
-
-# Or manually install targets:
-rustup target add wasm32-wasip1-threads
-rustup target add wasm32-wasip2
-rustup target add wasm32v1-none
-```
-
-### Verifying Installation
-
-```bash
-# Check Rust version
+```sh
+cd chaosbf_wasm
 rustc --version
-# Should output: rustc 1.90.0 (1159e78c4 2025-09-14)
-
-cargo --version
-# Should output: cargo 1.90.0 (840b83a10 2025-07-30)
-
-# Check available wasm32 targets
-rustup target list | grep wasm32
-# Should include:
-# wasm32-wasip1-threads
-# wasm32-wasip2
-# wasm32v1-none
+rustup target add wasm32-unknown-unknown
+RUST_MIN_STACK=16777216 cargo test --release
+cargo build --release --target wasm32-unknown-unknown
+node tests/check-wasm.mjs
 ```
 
-## Quick Start
+The build writes `target/wasm32-unknown-unknown/release/chaosbf_wasm.wasm`.
+Keep that output separate from the checked-in modules in `www/` and
+`www/pkg/` when checking for differences. See the
+[sampling results and artifact digests](chaosbf_wasm/RNG_VERIFICATION.md)
+for the fixtures exercised by Node. Browser rendering and controller
+behavior need separate verification.
 
-1. Install Python dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+## Check the combined setup
 
-2. Verify your complete environment setup:
-   ```bash
-   ./verify-environment.sh
-   ```
-
-3. Run the quick start script:
-   ```bash
-   cd chaosbf
-   ./quickstart.sh
-   ```
-
-## Troubleshooting
-
-- If you get import errors for numpy or matplotlib, ensure you've run `pip install -r requirements.txt`
-- If Rust commands fail, ensure rustup is installed and in your PATH
-- The rust-toolchain.toml file will automatically download and configure the correct Rust version when you enter the project directory
+From the root, with the Python environment active, run
+`./verify-environment.sh` for a Python smoke test and checks of the Rust
+version, browser target and Node availability. Run the commands above for
+the native tests and WASM comparison.
