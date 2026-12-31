@@ -347,7 +347,7 @@ class ChaosBFv3:
         delta = self._window_entropy(window_after) - self._window_entropy(window_before)
         return min(self.T * delta, 0.5)
 
-    def write_cell(self, value: int):
+    def write_cell(self, value: int, *, legacy_charge: bool = True):
         """Apply one tape write and its policy-specific energy adjustment."""
         old = self.M[self.p]
         if self.cost_policy == WINDOW_ENTROPY_POLICY:
@@ -356,11 +356,11 @@ class ChaosBFv3:
             before = self.M[start:end]
             after = before.copy()
             after[self.p - start] = value
-            adjustment = self.landauer_cost_exact(before, after)
             delta_entropy = self._window_entropy(after) - self._window_entropy(before)
+            adjustment = min(self.T * delta_entropy, 0.5)
         else:
             delta_entropy = None
-            adjustment = self.landauer_cost(old, value)
+            adjustment = self.landauer_cost(old, value) if legacy_charge else 0.0
         self.M[self.p] = value
         self.E += adjustment
         self.write_energy_credit += max(0.0, adjustment)
@@ -371,7 +371,7 @@ class ChaosBFv3:
                                 "adjustment": adjustment})
 
     def landauer_cost(self, cell_value_before: int, cell_value_after: int) -> float:
-        """Apply the fixed nonzero-to-zero write charge in both cost policies."""
+        """Apply the fixed nonzero-to-zero write charge under policies 1 and 2."""
         return -0.5 if cell_value_before != 0 and cell_value_after == 0 else 0.0
 
     def deltaE(self, op: str, depth: int = 0) -> float:
@@ -759,10 +759,7 @@ class ChaosBFv3:
             p_branch = min(0.9, 0.3 + 0.4 * self.T)
             hit = int(self.rng.random() < p_branch)
             if hit:
-                if self.cost_policy == WINDOW_ENTROPY_POLICY:
-                    self.write_cell(self.M[self.p] ^ 1)
-                else:
-                    self.M[self.p] ^= 1
+                self.write_cell(self.M[self.p] ^ 1, legacy_charge=False)
             self.branch_children.append(hit)
             self.branch_trials += 1
             self.branch_hits += hit
@@ -936,7 +933,7 @@ def main():
     parser.add_argument('code', help='Program code')
     parser.add_argument('--energy', type=float, default=200.0)
     parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES),
-                        default=COST_POLICY, help='2 charges decrement and restore (default), 1 uses legacy base rewards')
+                        default=COST_POLICY, help='1 uses legacy rewards, 2 is the baseline, 3 adds experimental window entropy accounting')
     parser.add_argument('--temp', type=float, default=0.5)
     parser.add_argument('--steps', type=int, default=20000)
     parser.add_argument('--seed', type=int)
