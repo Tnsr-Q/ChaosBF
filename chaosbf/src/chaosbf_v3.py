@@ -19,7 +19,12 @@ import numpy as np
 
 
 OPS = "><+-[].,^v:;?*@=!{}#%~"
-SAFE_OPS = "><+-.,^v:?*@=!#%~"
+SAFE_OPS = "><+-.,^v:?*@=!#%~"  # Historical search emitter alphabet
+
+# VM proposals include every nonstructural opcode and never replace an op
+# with itself. Every legal edit has an equally likely reverse at fixed radius.
+MUTATION_OPS = ''.join(op for op in OPS if op not in '[]{}')
+MUTATION_CHOICES = {op: MUTATION_OPS.replace(op, '') for op in MUTATION_OPS}
 
 # Signed changes in simulated energy, before depth and write charges.
 LEGACY_COST_POLICY = 1
@@ -119,7 +124,8 @@ class ChaosBFv3:
         track_lyapunov: bool = False,
         verbose: bool = False,
         quiet: Optional[bool] = None,
-        cost_policy: int = COST_POLICY
+        cost_policy: int = COST_POLICY,
+        mutation_radius: float = 0.1
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
@@ -186,7 +192,8 @@ class ChaosBFv3:
         self.var_alpha = var_alpha
         self.var_ema = 0.0
         
-        # Mutation parameters
+        # Retain the grammar settings for API compatibility. VM proposals
+        # now always preserve structural instructions, even with the gate off.
         self.grammar_aware = grammar_aware
         self.wild_mutation_rate = wild_mutation_rate
         self.adaptive_mutation = adaptive_mutation
@@ -205,8 +212,12 @@ class ChaosBFv3:
         self.use_metropolis = use_metropolis
         self.metropolis_accepts = 0
         self.metropolis_rejects = 0
-        self.metropolis_target_acceptance = (0.23, 0.30)  # Classic MCMC sweet spot
-        self.mutation_radius = 0.1  # Adaptive mutation radius
+        self.metropolis_target_acceptance = (0.23, 0.30)
+        self.mutation_radius = mutation_radius
+        self.mutation_radius_updates = 0
+        self.last_mutation_size = 0
+        self._window_accepts = 0
+        self._window_decisions = 0
         
         # Lyapunov estimation
         self.track_lyapunov = track_lyapunov
@@ -341,105 +352,53 @@ class ChaosBFv3:
         
         return costs
     
-    def mutate_one(self):
-        """Grammar-aware mutation with adaptive bias and Metropolis gating."""
-        if not self.code:
-            return
-        
-        # Store state for Metropolis
+    @property
+    def mutation_radius(self) -> float:
+        return self._mutation_radius
+
+    @mutation_radius.setter
+    def mutation_radius(self, value: float):
+        self._mutation_radius = min(0.5, max(0.01, value))
+
+    @property
+    def metropolis_acceptance_rate(self) -> Optional[float]:
+        decisions = self.metropolis_accepts + self.metropolis_rejects
+        return self.metropolis_accepts / decisions if decisions else None
+
+    def mutate_one(self) -> Optional[bool]:
+        """Decide one complete proposal. Return None if no edit is possible."""
+        eligible = [i for i, op in enumerate(self.code) if op in MUTATION_CHOICES]
+        if not eligible:
+            return None
+
+        k = max(1, round(len(eligible) * self.mutation_radius))
+        candidate = self.code.copy()
+        for i in self.rng.sample(eligible, k):
+            candidate[i] = self.rng.choice(MUTATION_CHOICES[self.code[i]])
+
+        # A heuristic on static instruction costs. Editing code does not
+        # itself change the tape, energy or entropy.
+        accepted = True
         if self.use_metropolis:
-            F_before = self.free_energy()
-        
-        i = self.rng.randrange(len(self.code))
-        c = self.code[i]
-        old_op = c
-        
-        # Adaptive mutation: bias location based on λ
-        if self.adaptive_mutation:
-            lambda_hat = self.branching_factor()
-            
-            # If λ < 1, bias mutations inside loop bodies (create branches)
-            # If λ > 1, bias mutations outside loops (consolidate)
-            in_loop = self._is_in_loop(i)
-            
-            if lambda_hat < 1.0 and not in_loop:
-                # Try to find a position inside a loop
-                loop_positions = self._find_loop_positions()
-                if loop_positions:
-                    i = self.rng.choice(loop_positions)
-                    c = self.code[i]
-            elif lambda_hat > 1.0 and in_loop:
-                # Try to find a position outside loops
-                non_loop_positions = self._find_non_loop_positions()
-                if non_loop_positions:
-                    i = self.rng.choice(non_loop_positions)
-                    c = self.code[i]
-        
-         # Grammar-aware mutation
-        if self.grammar_aware and self.rng.random() > self.wild_mutation_rate:
-            if c in '[]{}':                return  # Don't mutate brackets in safe mode
-            else:
-                self.code[i] = self.rng.choice(SAFE_OPS)
+            delta = self._estimate_energy_cost(candidate) - self._estimate_energy_cost(self.code)
+            if delta > 0:
+                accepted = self.T > 0 and self.rng.random() < exp(-delta / self.T)
+
+        self.last_mutation_size = k
+        if accepted:
+            self.code = candidate
+            self.mutations += 1
+            self.metropolis_accepts += 1
         else:
-            self.code[i] = self.rng.choice(OPS)
-            self.mutations_wild += 1
-        
-        # Metropolis acceptance
-        if self.use_metropolis:
-            F_after = self.free_energy()
-            dF = F_after - F_before
-            
-            if dF > 0:  # Uphill in free energy
-                p_accept = min(1.0, exp(-dF / max(0.01, self.T)))
-                if self.rng.random() > p_accept:
-                    # Reject mutation
-                    self.code[i] = old_op
-                    self.metropolis_rejects += 1
-                    return
-                self.metropolis_accepts += 1
-        
-        self.mutations += 1
-        
-        # Acceptance-rate targeting (tune mutation radius every 100 steps)
-        if self.use_metropolis and (self.metropolis_accepts + self.metropolis_rejects) % 100 == 0:
-            self._tune_mutation_radius()
-    
-    def _is_in_loop(self, pos: int) -> bool:
-        """Check if position is inside a loop."""
-        depth = 0
-        for i in range(pos):
-            if self.code[i] in '[{':
-                depth += 1
-            elif self.code[i] in ']}':
-                depth = max(0, depth - 1)
-        return depth > 0
-    
-    def _find_loop_positions(self) -> List[int]:
-        """Find all positions inside loops."""
-        positions = []
-        depth = 0
-        for i, c in enumerate(self.code):
-            if c in '[{':
-                depth += 1
-            elif c in ']}':
-                depth = max(0, depth - 1)
-            if depth > 0:
-                positions.append(i)
-        return positions
-    
-    def _find_non_loop_positions(self) -> List[int]:
-        """Find all positions outside loops."""
-        positions = []
-        depth = 0
-        for i, c in enumerate(self.code):
-            if c in '[{':
-                depth += 1
-            elif c in ']}':
-                depth = max(0, depth - 1)
-            if depth == 0:
-                positions.append(i)
-        return positions
-    
+            self.metropolis_rejects += 1
+
+        if self.use_metropolis and self.adaptive_mutation:
+            self._window_decisions += 1
+            self._window_accepts += int(accepted)
+            if self._window_decisions == 100:
+                self._tune_mutation_radius()
+        return accepted
+
     def crossover_energy_aware(self, mate_code: str):
         """
         Energy-aware crossover: cut at minimal ΔE valleys.
@@ -481,32 +440,18 @@ class ChaosBFv3:
         mate = self.rng.choice(self.G)
         self.crossover_energy_aware(mate)
     
-    def replicate(self):
-        """Replicate with Metropolis acceptance criterion."""
-        g = ''.join(self.code)
-        
-        # Metropolis acceptance
-        if self.use_metropolis:
-            dF = self.free_energy() - self.theta
-            if dF < 0:
-                # Accept with probability exp(-dF/T)
-                p_accept = min(1.0, exp(-abs(dF) / max(0.01, self.T)))
-                if self.rng.random() > p_accept:
-                    self.metropolis_rejects += 1
-                    return None
-                self.metropolis_accepts += 1
-        
-        self.G.append(g)
-        
-        # Mutation burst
-        burst_size = max(1, int(self.T * 3))
-        for _ in range(burst_size):
-            if self.code:
-                self.mutate_one()
-        
+    def replicate(self) -> Optional[str]:
+        """Bank a pre-burst copy above the resource threshold, then propose edits."""
+        if not self.code or self.free_energy() <= self.theta:
+            return None
+
+        genome = ''.join(self.code)
+        self.G.append(genome)
         self.replications += 1
-        return g
-    
+        for _ in range(max(1, int(self.T * 3))):
+            self.mutate_one()
+        return genome
+
     def _start_learning_window(self, tick: int):
         """Fix the allowance before the first instruction of each window."""
         self.learning_window_start = tick
@@ -548,26 +493,16 @@ class ChaosBFv3:
         return cost
     
     def _tune_mutation_radius(self):
-        """
-        Tune mutation radius to target acceptance rate of 0.23-0.30.
-        
-        If acceptance < 0.15: shrink radius (too many rejections)
-        If acceptance > 0.35: expand radius (too many acceptances)
-        """
-        total = self.metropolis_accepts + self.metropolis_rejects
-        if total == 0:
-            return
-        
-        acceptance_ratio = self.metropolis_accepts / total
-        
-        if acceptance_ratio < 0.15:
-            self.mutation_radius *= 0.9  # Shrink
-        elif acceptance_ratio > 0.35:
-            self.mutation_radius *= 1.1  # Expand
-        
-        # Clamp to reasonable range
-        self.mutation_radius = max(0.01, min(0.5, self.mutation_radius))
-    
+        """Update once per disjoint block of 100 gated decisions."""
+        low, high = self.metropolis_target_acceptance
+        rate = self._window_accepts / self._window_decisions
+        if rate < low:
+            self.mutation_radius *= 0.9
+        elif rate > high:
+            self.mutation_radius *= 1.1
+        self.mutation_radius_updates += 1
+        self._window_accepts = self._window_decisions = 0
+
     def _apply_controller_sanity_guard(self):
         """
         Controller sanity guard: prevent negative ki with high gamma or no anti-windup.
@@ -766,8 +701,7 @@ class ChaosBFv3:
                 self.mutate_one()
                 
         elif op == '*':
-            if self.free_energy() > self.theta:
-                self.replicate()
+            self.replicate()
                 
         elif op == '@':
             self.crossover()
@@ -877,13 +811,13 @@ class ChaosBFv3:
         print(f"  Branching Factor: {self.branching_factor():.2f}")
         print(f"  Lambda Volatility: {self.lambda_volatility_estimate():.4f}")
         print(f"  Steps: {self.steps_executed}")
-        print(f"  Mutations: {self.mutations} (wild: {self.mutations_wild})")
+        print(f"  Mutations: {self.mutations}")
         print(f"  Replications: {self.replications}")
         print(f"  Crossovers: {self.crossovers}")
         print(f"  Learns: {self.learns}")
         print(f"  PID Updates: {self.pid_updates}")
-        if self.use_metropolis:
-            print(f"  Metropolis: {self.metropolis_accepts} accepts, {self.metropolis_rejects} rejects")
+        print(f"  Mutation decisions: {self.metropolis_accepts} accepts, {self.metropolis_rejects} rejects")
+        print(f"  Mutation radius: {self.mutation_radius:.4f} ({self.mutation_radius_updates} updates)")
         print(f"  Genome Bank Size: {len(self.G)}")
         print(f"  Elite Count: {len(self.elite)}")
         print(f"  Output Complexity: {K(self.O):.2f}")
@@ -914,6 +848,11 @@ class ChaosBFv3:
             'crossovers': self.crossovers,
             'learns': self.learns,
             'pid_updates': self.pid_updates,
+            'use_metropolis': self.use_metropolis,
+            'metropolis_acceptance_rate': self.metropolis_acceptance_rate,
+            'mutation_radius': self.mutation_radius,
+            'mutation_radius_updates': self.mutation_radius_updates,
+            'last_mutation_size': self.last_mutation_size,
             'metropolis_accepts': self.metropolis_accepts,
             'metropolis_rejects': self.metropolis_rejects,
             'genome_bank_size': len(self.G),
