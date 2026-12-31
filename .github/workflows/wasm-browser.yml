@@ -14,7 +14,6 @@ jobs:
         shell: bash
         working-directory: chaosbf_wasm
     env:
-      CHAOSBF_EVIDENCE: ${{ runner.temp }}/wasm-browser
       CHAOSBF_URL: http://127.0.0.1:18765/
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +27,8 @@ jobs:
           npm install --no-save --no-package-lock playwright@1.62.0
           npx playwright install --with-deps chromium
       - name: Test the served demo and the missing-module control
+        env:
+          CHAOSBF_EVIDENCE: ${{ runner.temp }}/wasm-browser
         run: |
           mkdir -p "$CHAOSBF_EVIDENCE"
           {
