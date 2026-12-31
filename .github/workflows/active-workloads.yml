@@ -1,0 +1,36 @@
+name: Active evolutionary workloads
+
+on:
+  pull_request:
+    paths:
+      - 'chaosbf/benchmarks/**'
+      - 'chaosbf/src/**'
+      - 'chaosbf/tests/test_active_workloads.py'
+      - '.github/workflows/active-workloads.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  active-workloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt numpy==2.3.5
+      - run: python3 -m unittest discover -s chaosbf/tests -p test_active_workloads.py
+      - run: python3 chaosbf/benchmarks/active_workloads.py --output "$RUNNER_TEMP/active-workloads"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: active-workloads
+          path: ${{ runner.temp }}/active-workloads/
+          if-no-files-found: error
