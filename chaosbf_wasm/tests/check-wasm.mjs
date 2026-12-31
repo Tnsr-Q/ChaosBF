@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkEntropy, checkWorker } from './window-entropy.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -9,14 +10,20 @@ const [header, ...rows] = readFileSync('tests/branch_hits.csv', 'utf8').trim().s
 assert.equal(header, 'seed,T=0.01,T=0.5,T=2');
 assert.equal(rows.length, 256);
 
-for (const path of [
+const modules = [
   'target/wasm32-unknown-unknown/release/chaosbf_wasm.wasm',
   'www/chaosbf_wasm.wasm',
   'www/pkg/chaosbf_wasm.wasm',
-]) {
+];
+
+const rebuilt = readFileSync(modules[0]);
+for (const path of modules) {
   const bytes = readFileSync(path);
   console.log(path, 'SHA-256', createHash('sha256').update(bytes).digest('hex'));
   const module = new WebAssembly.Module(bytes);
+  assert.ok(bytes.equals(rebuilt), path + ' differs from fresh build');
+  checkEntropy(module);
+  await checkWorker(bytes);
   const totals = [0, 0, 0];
   for (const [seed, row] of rows.entries()) {
     const [id, ...hits] = row.split(',').map(Number);
@@ -73,11 +80,7 @@ function snapshot(wasm) {
   };
 }
 
-for (const path of [
-  'target/wasm32-unknown-unknown/release/chaosbf_wasm.wasm',
-  'www/chaosbf_wasm.wasm',
-  'www/pkg/chaosbf_wasm.wasm',
-]) {
+for (const path of modules) {
   const module = new WebAssembly.Module(readFileSync(path));
   const empty = run(module, '', { energy: 37, temperature: 0.5 });
   const initial = snapshot(empty);

@@ -42,7 +42,7 @@ async function reset(config, id) {
     const module = await loadModule();
     if (id !== generation) return;
 
-    const { width, height, e0, t0 } = config;
+    const { width, height, e0, t0, costPolicy = 0 } = config;
     if (!Number.isInteger(width) || !Number.isInteger(height) ||
         width < 1 || height < 1 || width * height > 65536) {
       throw new Error('Tape must contain between 1 and 65,536 cells');
@@ -60,6 +60,9 @@ async function reset(config, id) {
     const codePtr = wasm.get_code_input_ptr();
     new Uint8Array(wasm.memory.buffer, codePtr, code.length).set(code);
     wasm.init_sim(seed, width, height, codePtr, code.length, e0, t0);
+    if (!Number.isInteger(costPolicy) || !wasm.set_cost_policy(costPolicy)) {
+      throw new Error('Cost policy must be 0 (legacy) or 3 (window entropy)');
+    }
     if (wasm.self_check() !== 1) throw new Error('Simulation self-check failed');
     publishFrame();
     if (state !== 'halted') publishState('ready');
@@ -71,12 +74,16 @@ async function reset(config, id) {
 function publishFrame(previousStep, elapsed) {
   const metricsPtr = wasm.get_metrics_ptr();
   const telemetryPtr = wasm.get_telemetry_v1_ptr();
+  const ledgerPtr = wasm.get_write_ledger_v1_ptr();
   const tapePtr = wasm.get_mem_ptr();
   const tapeLength = wasm.get_mem_len();
   // Read views only after all WASM calls, which can invalidate the old buffer.
   const buffer = wasm.memory.buffer;
   const legacy = new Float32Array(buffer, metricsPtr, 20);
   const telemetry = new Float64Array(buffer, telemetryPtr, 12);
+  const [policy, writes, credit, debit, beforeBits, afterBits, adjustment] =
+    new Float64Array(buffer, ledgerPtr, 7);
+  const writeLedger = { policy, writes, credit, debit, beforeBits, afterBits, adjustment };
   const frame = new Uint8Array(buffer, tapePtr, tapeLength).slice();
   const [attempted, accepted, rejected, radius, samples, halt, acceptance, branchRate,
     , , , step] = telemetry;
@@ -87,7 +94,7 @@ function publishFrame(previousStep, elapsed) {
     samples, acceptance, branchRate,
     ticksPerSecond: elapsed > 0 ? (step - previousStep) * 1000 / elapsed : null,
   };
-  self.postMessage({ type: 'frame', generation, frame, metrics }, [frame.buffer]);
+  self.postMessage({ type: 'frame', generation, frame, metrics, writeLedger }, [frame.buffer]);
   if (halt) {
     cancelLoop();
     publishState('halted', halt === 1 ? 'Empty program' : 'Energy exhausted');

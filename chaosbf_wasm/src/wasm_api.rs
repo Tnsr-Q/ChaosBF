@@ -33,6 +33,7 @@ thread_local! {
 }
 
 // Static return buffers for stable pointer semantics
+static mut WRITE_LEDGER_V1: [f64; 7] = [0.0; 7];
 static mut TELEMETRY_V1: [f64; 12] = [0.0; 12];
 static mut CODE_INPUT: [u8; 4096] = [0; 4096];
 static mut METRICS: [f32; 20] = [0.0; 20];
@@ -106,6 +107,32 @@ pub extern "C" fn init_sim(
     SIM.with(|sim_cell| {
         *sim_cell.borrow_mut() = Some(state);
     });
+}
+
+/// Accept an f64 to reject fractional and nonfinite JS values before coercion.
+#[no_mangle]
+pub extern "C" fn set_cost_policy(policy: f64) -> bool {
+    SIM.with(|cell| cell.borrow_mut().as_mut().is_some_and(|sim| sim.set_cost_policy(policy)))
+}
+
+/// Policy ID, write count, credit, debit, last H before, H after and adjustment.
+#[no_mangle]
+pub extern "C" fn get_write_ledger_v1_ptr() -> *const f64 {
+    unsafe {
+        WRITE_LEDGER_V1 = with_sim(|sim| {
+            let ledger = sim.write_ledger;
+            [
+                if ledger.window_entropy { 3.0 } else { 0.0 },
+                ledger.writes as f64,
+                ledger.credit,
+                ledger.debit,
+                ledger.before_bits,
+                ledger.after_bits,
+                ledger.adjustment,
+            ]
+        });
+        WRITE_LEDGER_V1.as_ptr()
+    }
 }
 
 #[no_mangle]

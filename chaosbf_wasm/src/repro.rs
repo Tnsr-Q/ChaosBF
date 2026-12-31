@@ -55,6 +55,7 @@ impl RunManifest {
 /// State snapshot for rewind
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    pub write_ledger: crate::thermo::WriteLedger,
     pub step: u32,
     pub e: f32,
     pub t: f32,
@@ -71,6 +72,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn from_state(state: &SimState) -> Self {
         Self {
+            write_ledger: state.write_ledger,
             step: state.steps,
             e: state.e,
             t: state.t,
@@ -92,6 +94,7 @@ impl Snapshot {
     }
 
     pub fn restore_to(&self, state: &mut SimState) {
+        state.write_ledger = self.write_ledger;
         state.steps = self.step;
         state.e = self.e;
         state.t = self.t;
@@ -239,6 +242,8 @@ mod tests {
     #[test]
     fn test_snapshot_restore() {
         let mut state = SimState::new(42, 256, 256, vec![b'+', b'+', b'.']);
+        assert!(state.set_cost_policy(3.0));
+        state.step();
         state.steps = 100;
         state.e = 150.0;
         state.t = 0.7;
@@ -246,6 +251,7 @@ mod tests {
         let snapshot = Snapshot::from_state(&state);
 
         // Modify state
+        state.step();
         state.steps = 200;
         state.e = 100.0;
         state.t = 0.5;
@@ -253,6 +259,7 @@ mod tests {
         // Restore
         snapshot.restore_to(&mut state);
 
+        assert_eq!(state.write_ledger, snapshot.write_ledger);
         assert_eq!(state.steps, 100);
         assert_eq!(state.e, 150.0);
         assert_eq!(state.t, 0.7);

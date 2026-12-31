@@ -2,7 +2,7 @@
 
 use crate::rng::Rng;
 use crate::ops::{Op, op_from_byte, delta_e, proposal_cost, MUTATION_OPS};
-use crate::thermo::local_entropy;
+use crate::thermo::{local_entropy, WriteLedger};
 use std::collections::VecDeque;
 
 const MAX_MEM: usize = 65536;
@@ -58,7 +58,7 @@ pub struct SimState {
     // Settings
     pub tau: f32,              // Temperature adjustment
     pub theta_rep: f32,        // Replication threshold
-    landauer_win: usize,
+    pub write_ledger: WriteLedger,
 
     // Initial energy (for relative elite scoring)
     pub e_initial: f32,
@@ -171,7 +171,7 @@ impl SimState {
             steps: 0,
             tau: 0.1,
             theta_rep: 6.0,
-            landauer_win: 16,
+            write_ledger: WriteLedger::default(),
             e_initial: 200.0,
             slocal: 0.0,
             use_pid: true,
@@ -463,21 +463,34 @@ impl SimState {
         }
     }
 
+    /// Choose one policy for the entire run. ID 0 is the original WASM behavior.
+    pub fn set_cost_policy(&mut self, policy: f64) -> bool {
+        if self.steps != 0 || (policy != 0.0 && policy != 3.0) {
+            return false;
+        }
+        self.write_ledger.window_entropy = policy == 3.0;
+        true
+    }
+
+    fn write_cell(&mut self, value: u8) {
+        self.e += self.write_ledger.write(&mut self.mem[..self.mem_size], self.ptr, value, self.t);
+    }
+
     fn execute_op(&mut self, op: Op) {
         let mem_size = self.mem_size;
 
         match op {
             Op::Gt => self.ptr = (self.ptr + 1) % mem_size,
             Op::Lt => self.ptr = (self.ptr + mem_size - 1) % mem_size,
-            Op::Plus => self.mem[self.ptr] = self.mem[self.ptr].wrapping_add(1),
-            Op::Minus => self.mem[self.ptr] = self.mem[self.ptr].wrapping_sub(1),
+            Op::Plus => self.write_cell(self.mem[self.ptr].wrapping_add(1)),
+            Op::Minus => self.write_cell(self.mem[self.ptr].wrapping_sub(1)),
             Op::Dot => {
                 if self.output_len < MAX_OUTPUT {
                     self.output_buffer[self.output_len] = self.mem[self.ptr];
                     self.output_len += 1;
                 }
             },
-            Op::Comma => self.mem[self.ptr] = 0,
+            Op::Comma => self.write_cell(0),
 
             Op::LBr => {
                 if self.mem[self.ptr] == 0 {
@@ -625,7 +638,7 @@ impl SimState {
         let p_branch = (0.3 + 0.4 * self.t).min(0.9);
         let hit = self.rng.gen_f32() < p_branch;
         if hit {
-            self.mem[self.ptr] ^= 1;
+            self.write_cell(self.mem[self.ptr] ^ 1);
         }
         self.record_branch(hit);
     }
@@ -655,6 +668,84 @@ impl SimState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() <= 1e-5, "{actual} vs {expected}");
+    }
+
+    #[test]
+    fn matches_python_window_fixture_and_legacy_wasm_energies() {
+        let mut sim = SimState::new(0, 2, 1, b"+,".to_vec());
+        sim.t = 1.0;
+        assert!(sim.set_cost_policy(3.0));
+        for invalid in [2.0, -1.0, 3.1, f64::INFINITY, f64::NAN] {
+            assert!(!sim.set_cost_policy(invalid));
+        }
+        let fixture = include_str!("../../chaosbf/tests/fixtures/window_entropy.csv");
+        for row in fixture.lines().filter(|row| row.starts_with("3,")) {
+            // The comma instruction is a quoted CSV field.
+            let fields = row.replace("\",\"", "comma");
+            let fields: Vec<_> = fields.split(',').collect();
+            let expected = |i: usize| fields[i].parse::<f64>().unwrap();
+            let start = sim.e;
+            sim.step();
+            let ledger = sim.write_ledger;
+            assert_eq!(ledger.writes, expected(1) as u64);
+            close(ledger.after_bits - ledger.before_bits, expected(4));
+            close(ledger.adjustment, expected(5));
+            close(f64::from(sim.e - start) - ledger.adjustment, expected(3));
+            close(f64::from(sim.e), expected(8));
+            assert!(!sim.set_cost_policy(0.0));
+        }
+        assert_eq!(sim.steps, 2);
+        assert_eq!((sim.write_ledger.credit, sim.write_ledger.debit), (0.5, 1.0));
+
+        let mut legacy = SimState::new(0, 2, 1, b"+,".to_vec());
+        legacy.t = 1.0;
+        for energy in [198.0, 197.0] {
+            legacy.step();
+            assert_eq!(legacy.e, energy);
+            assert_eq!(legacy.write_ledger.adjustment, 0.0);
+        }
+    }
+
+    #[test]
+    fn clips_window_in_bits_and_preserves_sensor_in_nats() {
+        for (address, n) in [(0, 9.0), (9, 17.0), (19, 9.0)] {
+            let mut sim = SimState::new(0, 20, 1, b"-:.".to_vec());
+            assert!(sim.set_cost_policy(3.0));
+            sim.ptr = address;
+            sim.t = 0.25;
+            sim.step();
+            assert_eq!(sim.mem[address], 255);
+            let p: f64 = 1.0 / n;
+            let bits = -p * p.log2() - (1.0 - p) * (1.0 - p).log2();
+            let ledger = sim.write_ledger;
+            close(ledger.before_bits, 0.0);
+            close(ledger.after_bits, bits);
+            close(ledger.adjustment, 0.25 * bits);
+            sim.step();
+            close(f64::from(sim.slocal), bits * std::f64::consts::LN_2);
+            sim.step();
+            assert_eq!(sim.write_ledger, ledger);
+        }
+    }
+
+    #[test]
+    fn counts_noops_and_successful_xor_only() {
+        for (seed, hit) in [(0, true), (3, false)] {
+            let mut sim = SimState::new(seed, 2, 1, b",{".to_vec());
+            assert!(sim.set_cost_policy(3.0));
+            sim.t = 1.0;
+            sim.step();
+            assert_eq!(sim.write_ledger.writes, 1);
+            assert_eq!(sim.write_ledger.adjustment, 0.0);
+            sim.step();
+            assert_eq!(sim.mem[0], u8::from(hit));
+            assert_eq!(sim.write_ledger.writes, 1 + u64::from(hit));
+            assert_eq!(sim.write_ledger.credit, if hit { 0.5 } else { 0.0 });
+        }
+    }
 
     #[test]
     fn rolls_branch_observations_and_skips_stale_controller_updates() {
