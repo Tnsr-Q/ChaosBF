@@ -16,6 +16,7 @@ from typing import List, Tuple, Dict, Optional
 import hashlib
 import json
 from pathlib import Path
+from trajectory import add_trajectory_arguments, record_trajectories
 
 
 MODEL_VERSION = 1
@@ -247,8 +248,11 @@ class AURORADescriptors:
         - Phenotype trace (last N bytes of output, normalized)
         - State summary (E, T, S, λ, volatility, etc.)
         """
-        # Phenotype trace (last trace_length bytes of output)
-        output_bytes = cbf.O.encode('latin1', errors='ignore')
+        return self.features_from_observation(cbf.O, cbf.get_stats())
+
+    def features_from_observation(self, output, stats):
+        """Encode either a live observation or a verified trajectory row."""
+        output_bytes = output.encode('latin1', errors='ignore')
         trace = np.zeros(self.trace_length)
         
         if len(output_bytes) > 0:
@@ -256,7 +260,6 @@ class AURORADescriptors:
                 trace[i] = byte / 255.0  # Normalize to [0, 1]
         
         # State summary
-        stats = cbf.get_stats()
         state = np.array([
             stats['energy'] / 200.0,  # Normalize by typical E0
             stats['temperature'],
@@ -281,7 +284,8 @@ class AURORADescriptors:
         T: float = 0.5,
         steps: int = 2000,
         verbose: bool = True,
-        cost_policy: int = COST_POLICY
+        cost_policy: int = COST_POLICY,
+        *, recorder=None,
     ) -> np.ndarray:
         """Collect training data by running genomes."""
         if verbose:
@@ -290,6 +294,9 @@ class AURORADescriptors:
         if not genomes:
             raise ValueError("At least one training genome is required.")
         X = []
+        if recorder is not None:
+            inputs = []
+            recorder.bind_collection(inputs, self.seed, cost_policy, self.trace_length)
         
         for i, genome in enumerate(genomes):
             if verbose and (i + 1) % 10 == 0:
@@ -306,7 +313,12 @@ class AURORADescriptors:
                 verbose=False
             )
             
-            cbf.run(steps=steps)
+            if recorder is None:
+                cbf.run(steps=steps)
+            else:
+                inputs.append({'genome': genome, 'seed': cbf.seed, 'step_cap': steps,
+                               'initial_energy': E, 'initial_temperature': T})
+                cbf.run(steps, observe_tick=recorder.evaluation(i, i, steps), stride=recorder.stride)
             features = self.extract_features(cbf)
             X.append(features)
         
@@ -327,7 +339,8 @@ class AURORADescriptors:
         batch_size: int = 32,
         verbose: bool = True,
         use_contrastive: bool = False,
-        cost_policy: int = COST_POLICY
+        cost_policy: int = COST_POLICY,
+        *, recorder=None,
     ):
         """Train the autoencoder on genome data."""
         if use_contrastive:
@@ -335,7 +348,7 @@ class AURORADescriptors:
         if epochs < 1 or batch_size < 1 or not genomes:
             raise ValueError("Training requires genomes, positive epochs and a positive batch size.")
         # Collect training data
-        X = self.collect_training_data(genomes, E, T, steps, verbose, cost_policy)
+        X = self.collect_training_data(genomes, E, T, steps, verbose, cost_policy, recorder=recorder)
         
         # Train autoencoder
         if verbose:
@@ -577,6 +590,7 @@ def main():
     parser.add_argument('--output', default='aurora_model.npz',
                        help='Output model file')
     
+    add_trajectory_arguments(parser)
     args = parser.parse_args()
     
     # Get genomes
@@ -611,16 +625,20 @@ def main():
     )
     
     # Train
-    aurora.train(
-        genomes=genomes,
-        steps=args.steps,
-        epochs=args.epochs,
-        cost_policy=args.cost_policy,
-        verbose=True
-    )
-    
-    # Save
-    aurora.save(args.output)
+    if args.trajectory and Path(args.trajectory).resolve() == aurora._model_paths(args.output)[1].resolve():
+        parser.error('Use distinct paths for the trajectory and AURORA metadata.')
+    with record_trajectories(args.trajectory, stride=args.trajectory_stride,
+                             output=args.output) as recorder:
+        aurora.train(
+            genomes=genomes,
+            steps=args.steps,
+            epochs=args.epochs,
+            cost_policy=args.cost_policy, recorder=recorder,
+            verbose=True
+        )
+
+        # Save
+        aurora.save(args.output)
     
     print(f"\nAURORA model saved to {args.output}")
 

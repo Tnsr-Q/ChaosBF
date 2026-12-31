@@ -14,6 +14,7 @@ from grid_contracts import (
     LATENT_AXES, MANUAL_AXES, Elite, champion_order, evaluate_genome, evaluation_contract,
 )
 from rng_streams import Stream
+from trajectory import add_trajectory_arguments, record_trajectories
 
 
 SCHEDULE_WINDOW = 100
@@ -115,6 +116,7 @@ class ZoomGridMAPElites:
         observe_vm=None,
         observe_mutation=None,
         observe_admission=None,
+        recorder=None,
     ):
         if n_dims not in (4, 6):
             raise ValueError("Expected 4 manual dimensions or 6 with a trained model.")
@@ -167,11 +169,15 @@ class ZoomGridMAPElites:
         self.schedule_updates = []
         self._window_discoveries = 0
 
-    def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
+        self.recorder = recorder
+        if recorder is not None:
+            recorder.bind_grid(self)
+
+    def _evaluate(self, genome: str, E: float, T: float, **tracing) -> tuple[float, np.ndarray, int]:
         return evaluate_genome(genome, E, T, self.seed, self.evaluation_step_limit, self._model,
                                use_metropolis=self.use_metropolis, use_controller=self.use_controller,
                                observe_vm=self.observe_vm, observe_mutation=self.observe_mutation,
-                               cost_policy=self.cost_policy)
+                               cost_policy=self.cost_policy, **tracing)
 
     @property
     def evaluation_step_limit(self):
@@ -240,7 +246,11 @@ class ZoomGridMAPElites:
 
     def _insert(self, genome: str, E: float, T: float, parent: Optional[Elite] = None,
                 emitter: str = 'founder', schedule_window: Optional[int] = None) -> bool:
-        fitness, descriptors, ticks = self._evaluate(genome, E, T)
+        tracing = {}
+        if self.recorder is not None:
+            family = parent.family if parent is not None else self.evaluations
+            tracing = self.recorder.options(self.evaluations, family, self.evaluation_step_limit)
+        fitness, descriptors, ticks = self._evaluate(genome, E, T, **tracing)
         if self._tick_limit is not None and not 1 <= ticks <= self.evaluation_step_limit:
             raise ValueError("A tick-budget evaluation must progress within the remaining budget.")
         point = self._index_coordinates(fitness, descriptors)
@@ -457,6 +467,7 @@ def main():
     parser.add_argument('--output', default='zoom_grid',
                        help='Output prefix')
     
+    add_trajectory_arguments(parser)
     args = parser.parse_args()
     
     # Seed genomes
@@ -469,24 +480,20 @@ def main():
     
     # Run
     try:
-        zgme = ZoomGridMAPElites(
-            n_dims=args.n_dims, initial_bins=args.initial_bins, max_depth=args.max_depth,
-            steps_per_eval=args.steps, seed=args.seed, model_path=args.model, use_metropolis=args.metropolis, cost_policy=args.cost_policy
-        )
         if args.iterations < 0:
             raise ValueError("Iterations must be nonnegative.")
+        output = f'{args.output}_grid.json'
+        with record_trajectories(args.trajectory, stride=args.trajectory_stride, output=output) as recorder:
+            zgme = ZoomGridMAPElites(
+                n_dims=args.n_dims, initial_bins=args.initial_bins, max_depth=args.max_depth,
+                steps_per_eval=args.steps, seed=args.seed, model_path=args.model,
+                use_metropolis=args.metropolis, cost_policy=args.cost_policy, recorder=recorder,
+            )
+            zgme.run(initial_genomes=seeds, iterations=args.iterations, verbose=True)
+            zgme.export_grid(output)
     except (OSError, TypeError, ValueError, KeyError, BadZipFile) as exc:
         parser.error(str(exc))
-    
-    zgme.run(
-        initial_genomes=seeds,
-        iterations=args.iterations,
-        verbose=True
-    )
-    
-    # Export
-    zgme.export_grid(f'{args.output}_grid.json')
-    
+
     # Print best
     best = zgme.get_best_elite()
     if best:
