@@ -33,6 +33,8 @@ thread_local! {
 }
 
 // Static return buffers for stable pointer semantics
+static mut TELEMETRY_V1: [f64; 12] = [0.0; 12];
+static mut CODE_INPUT: [u8; 4096] = [0; 4096];
 static mut METRICS: [f32; 20] = [0.0; 20];
 static mut DESC: [f32; 2] = [0.0; 2];
 static mut EDGE_STATS: [f32; 5] = [0.0; 5];
@@ -99,6 +101,7 @@ pub extern "C" fn init_sim(
     state.e = e0;
     state.e_initial = e0;
     state.t = t0;
+    state.update_free_energy();
 
     SIM.with(|sim_cell| {
         *sim_cell.borrow_mut() = Some(state);
@@ -109,7 +112,7 @@ pub extern "C" fn init_sim(
 pub extern "C" fn step_sim(ticks: u32) {
     with_sim_mut(|sim| {
         for _ in 0..ticks {
-            if sim.e <= 0.0 || sim.code_len == 0 {
+            if sim.halt_reason() != 0 {
                 break;
             }
 
@@ -158,10 +161,41 @@ pub extern "C" fn get_metrics_ptr() -> *const f32 {
             METRICS[16] = sim.output_len as f32;
             METRICS[17] = sim.pid_kp;
             METRICS[18] = sim.variance_gamma;
-            METRICS[19] = (sim.metropolis_accepts as f32) /
-                          ((sim.metropolis_accepts + sim.metropolis_rejects) as f32 + 1.0);
+            METRICS[19] = sim.acceptance_rate().unwrap_or(0.0) as f32;
         });
         METRICS.as_ptr()
+    }
+}
+
+/// Writable staging space for up to 4096 program bytes. init_sim copies it.
+#[no_mangle]
+pub extern "C" fn get_code_input_ptr() -> *mut u8 {
+    std::ptr::addr_of_mut!(CODE_INPUT).cast()
+}
+
+#[no_mangle]
+pub extern "C" fn telemetry_version() -> u32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn get_telemetry_v1_ptr() -> *const f64 {
+    unsafe {
+        TELEMETRY_V1 = with_sim(|sim| [
+            sim.mutation_attempts() as f64,
+            f64::from(sim.metropolis_accepts),
+            f64::from(sim.metropolis_rejects),
+            sim.mutation_radius,
+            sim.branch_count as f64,
+            f64::from(sim.halt_reason()),
+            sim.acceptance_rate().unwrap_or(f64::NAN),
+            if sim.branch_count > 0 { f64::from(sim.lambda_hat) } else { f64::NAN },
+            f64::from(sim.mutation_radius_updates),
+            sim.last_mutation_size as f64,
+            f64::from(sim.pid_ki),
+            f64::from(sim.steps),
+        ]);
+        TELEMETRY_V1.as_ptr()
     }
 }
 
@@ -181,27 +215,17 @@ pub extern "C" fn get_output_len() -> usize {
 
 #[no_mangle]
 pub extern "C" fn set_pid_params(kp: f32, ki: f32, kd: f32, enable: bool) {
-    with_sim_mut(|sim| {
-        sim.pid_kp = kp;
-        sim.pid_ki = ki;
-        sim.pid_kd = kd;
-        sim.use_pid = enable;
-    });
+    with_sim_mut(|sim| sim.configure_pid(kp, ki, kd, enable));
 }
 
 #[no_mangle]
 pub extern "C" fn set_variance_shaping(gamma: f32, enable: bool) {
-    with_sim_mut(|sim| {
-        sim.variance_gamma = gamma;
-        sim.use_variance_shaping = enable;
-    });
+    with_sim_mut(|sim| sim.configure_variance(gamma, enable));
 }
 
 #[no_mangle]
 pub extern "C" fn set_metropolis(enable: bool) {
-    with_sim_mut(|sim| {
-        sim.use_metropolis = enable;
-    });
+    with_sim_mut(|sim| sim.set_metropolis(enable));
 }
 
 // ============================================================================
@@ -420,13 +444,8 @@ pub extern "C" fn repro_rewind(target_step: u32) -> bool {
 pub extern "C" fn self_check() -> i32 {
     // Validate simulation state and invariants
     with_sim(|sim| {
-        // Check 1: Metropolis acceptance rate should be in (0.20, 0.30)
-        let total_metropolis = sim.metropolis_accepts + sim.metropolis_rejects;
-        if total_metropolis > 100 {  // Only check after sufficient samples
-            let acceptance_rate = (sim.metropolis_accepts as f32) / (total_metropolis as f32);
-            if acceptance_rate < 0.20 || acceptance_rate > 0.30 {
-                return 0;  // Fail: acceptance rate out of bounds
-            }
+        if sim.metropolis_accepts != sim.mutations || !sim.f.is_finite() {
+            return 0;
         }
 
         // Check 2: Pointer stability - metrics pointer should be constant

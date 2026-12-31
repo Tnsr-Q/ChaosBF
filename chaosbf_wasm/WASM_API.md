@@ -47,7 +47,7 @@ Initializes the simulation state. Call this before stepping or reading simulatio
 
 **Parameters:**
 - `seed`: RNG seed for deterministic runs
-- `width`, `height`: Tape dimensions (product ≤ 65536)
+- `width`, `height`: Tape dimensions (product saturates to 1–65536 cells)
 - `code_ptr`: Initial Brainfuck program
 - `code_len`: Program length (max 4096)
 - `e0`: Initial energy
@@ -92,7 +92,7 @@ Returns pointer to 20-element float array:
 | 2 | t | Current temperature |
 | 3 | s | Current entropy |
 | 4 | f | Free energy (F = E - TS) |
-| 5 | lambda_hat | Hit frequency for the first 200 `{` trials, updated every ten steps. Defaults to 1 before the first sample. |
+| 5 | lambda_hat | Hit frequency in the latest 200 `{` trials. The legacy layout uses 1 before the first sample. |
 | 6 | mutations | Total mutations performed |
 | 7 | replications | Total replications |
 | 8 | crossovers | Total crossover operations |
@@ -106,7 +106,35 @@ Returns pointer to 20-element float array:
 | 16 | output_len | Current output length |
 | 17 | pid_kp | PID proportional gain |
 | 18 | variance_gamma | Variance shaping parameter |
-| 19 | acceptance_rate | Metropolis acceptance fraction |
+| 19 | acceptance_rate | Accepted / attempted, including gate-off decisions. The legacy layout uses 0 before the first decision. |
+
+### Versioned runtime telemetry
+
+```c
+uint32_t telemetry_version()
+const double* get_telemetry_v1_ptr()
+uint8_t* get_code_input_ptr()
+```
+
+`telemetry_version()` returns 1 before or after initialization. The telemetry
+pointer addresses 12 doubles, refreshed on each call after initialization.
+
+| Index | Value |
+|-------|-------|
+| 0–2 | Attempted, accepted and rejected mutation proposals |
+| 3 | Current mutation radius |
+| 4 | Number of branch observations in the rolling window |
+| 5 | Halt reason (0 active, 1 empty program, 2 energy exhausted) |
+| 6 | Accepted / attempted, NaN until a decision exists |
+| 7 | Branch hit rate, NaN until a trial exists |
+| 8–9 | Completed radius updates and latest proposed edit count |
+| 10 | Effective PID integral gain |
+| 11 | Total executed ticks |
+
+`get_code_input_ptr()` provides 4096 writable bytes for staging program input
+before calling `init_sim`, which copies the bytes. Recreate JavaScript typed
+views after WASM calls that can grow linear memory. The legacy metrics layout
+and existing exports remain available.
 
 ## Configuration API
 
@@ -116,7 +144,7 @@ Returns pointer to 20-element float array:
 void set_pid_params(float kp, float ki, float kd, bool enable)
 ```
 
-Configures dual-loop PID controller for criticality maintenance (λ → 1.0).
+Configures the branch hit controller (target 0.60). Every 50 steps it consumes a fresh observation if available. The integral stays within ±10 and freezes increments that deepen saturation. The temperature clamps to [0.01, 2.0] when the controller runs.
 
 ### Variance Shaping
 
@@ -124,7 +152,7 @@ Configures dual-loop PID controller for criticality maintenance (λ → 1.0).
 void set_variance_shaping(float gamma, bool enable)
 ```
 
-Enables second control loop targeting λ variance.
+Adds a correction based on the EMA of squared branch-rate error while PID is enabled. Both setters ignore a call if any supplied gain is nonfinite. Either setter resets a negative integral gain to zero when gamma is at least 0.4.
 
 ### Metropolis MCMC
 
@@ -132,7 +160,24 @@ Enables second control loop targeting λ variance.
 void set_metropolis(bool enable)
 ```
 
-Enables/disables Metropolis acceptance criterion for mutations.
+Applies the gate to both direct proposals and replication bursts. The bank
+receives the pre-burst genome. Proposals edit distinct known nonstructural
+positions and draw a different opcode at each position. Static proposal costs
+use Python v3 policy 2. At positive temperature, uphill proposals accept with
+probability exp(−cost increase / temperature). Editing has no direct energy
+charge. A rejected proposal leaves the program unchanged.
+
+The enabled gate adapts the radius in disjoint 100-decision windows. Fewer
+than 23 accepts shrinks it by 10%, more than 30 grows it by 10%, and the rest
+hold it within [0.01, 0.5]. Toggling the gate discards any partial tuning
+window while preserving lifetime counters.
+
+The Rust runtime keeps its existing instruction execution costs and uses
+PCG32 and partial Fisher–Yates sampling. Python uses its own random stream
+and sampling, so identical seeds need not give matching trajectories. The
+forced-decision CSV is shared by the Python and Rust tests. Rust keeps
+anti-windup enabled and retains its bounded genome bank and a maximum burst
+of six proposals, the upper bound at the supported browser temperature.
 
 ## AURORA API (Learned Behavioral Descriptors)
 
@@ -206,7 +251,7 @@ int32_t self_check()
 - `0` if any check fails
 
 **Checks:**
-1. Metropolis acceptance rate ∈ (0.20, 0.30) after 100+ samples
+1. Committed mutation count agrees with accepted proposals and free energy is finite
 2. Pointer stability (metrics pointer unchanged)
 3. State consistency (bounds checking)
 

@@ -1,5 +1,6 @@
 """VM proposal, rollback and tuning checks for Python v3."""
 
+import csv
 from math import exp, nextafter
 from pathlib import Path
 import sys
@@ -58,6 +59,20 @@ class MutationPolicy(unittest.TestCase):
             self.assertEqual(vm.mutations, int(expected))
             self.assertEqual((vm.metropolis_accepts, vm.metropolis_rejects),
                              (int(expected), int(not expected)))
+
+    def test_shared_forced_proposals(self):
+        fixture = Path(__file__).resolve().parents[2] / "chaosbf_wasm/tests/mutation_decisions.csv"
+        with fixture.open(newline="") as cases:
+            for case in csv.DictReader(cases):
+                with self.subTest(case=case):
+                    accepted = case["accepted"] == "1"
+                    vm = ChaosBFv3("[::::]", T=float(case["temperature"]), seed=42,
+                                   mutation_radius=0.5, use_metropolis=case["gate"] == "1")
+                    vm.rng.sample = Mock(return_value=[1, 2])
+                    vm.rng.choice = Mock(return_value=">")
+                    vm.rng.random = Mock(return_value=float(case["draw"]))
+                    self.assertIs(vm.mutate_one(), accepted)
+                    self.assertEqual("".join(vm.code), "[>>::]" if accepted else "[::::]")
 
     def test_nonpositive_cost_skips_draw(self):
         for replacement in ("<", ":"):

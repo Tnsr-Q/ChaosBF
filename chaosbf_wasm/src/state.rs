@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::rng::Rng;
-use crate::ops::{Op, op_from_byte, delta_e, OPS};
+use crate::ops::{Op, op_from_byte, delta_e, proposal_cost, MUTATION_OPS};
 use crate::thermo::local_entropy;
 use std::collections::VecDeque;
 
@@ -47,7 +47,9 @@ pub struct SimState {
     // Criticality tracking
     pub lambda_hat: f32,
     branch_hist: [u32; MAX_BRANCH_HIST],
-    branch_hist_ptr: usize,
+    pub branch_trials: u64,
+    pub branch_count: usize,
+    last_pid_trial: u64,
     lambda_history: VecDeque<f32>,
     pub lambda_volatility: f32,
 
@@ -72,8 +74,8 @@ pub struct SimState {
     pid_interval: u32,
     t_min: f32,
     t_max: f32,
-    pid_integral: f32,
-    pid_prev_error: f32,
+    pid_integral: f64,
+    pid_prev_error: f64,
     pid_updates: u32,
 
     // Variance shaping (dual-loop control)
@@ -81,13 +83,17 @@ pub struct SimState {
     pub variance_gamma: f32,
     var_target: f32,
     var_alpha: f32,
-    var_ema: f32,
+    var_ema: f64,
 
     // Metropolis acceptance
     pub use_metropolis: bool,
     pub metropolis_accepts: u32,
     pub metropolis_rejects: u32,
-    mutation_radius: f32,
+    pub mutation_radius: f64,
+    pub mutation_radius_updates: u32,
+    pub last_mutation_size: usize,
+    window_decisions: u32,
+    window_accepts: u32,
 
     // Learning parameters
     learning_cap: f32,
@@ -133,12 +139,12 @@ pub struct SimState {
 impl SimState {
     pub fn new(seed: u64, width: usize, height: usize, code: Vec<u8>) -> Self {
         let rng = Rng::from_seed(seed);
-        let cells = width * height;
+        let cells = width.saturating_mul(height);
         let code_len = code.len().min(MAX_CODE);
 
         let mut state = Self {
             mem: [0; MAX_MEM],
-            mem_size: cells.min(MAX_MEM),
+            mem_size: cells.clamp(1, MAX_MEM),
             ptr: 0,
             code: [0; MAX_CODE],
             code_len,
@@ -157,7 +163,9 @@ impl SimState {
             elite_size: 0,
             lambda_hat: 1.0,
             branch_hist: [0; MAX_BRANCH_HIST],
-            branch_hist_ptr: 0,
+            branch_trials: 0,
+            branch_count: 0,
+            last_pid_trial: 0,
             lambda_history: VecDeque::with_capacity(200),
             lambda_volatility: 0.0,
             steps: 0,
@@ -185,6 +193,10 @@ impl SimState {
             metropolis_accepts: 0,
             metropolis_rejects: 0,
             mutation_radius: 0.1,
+            mutation_radius_updates: 0,
+            last_mutation_size: 0,
+            window_decisions: 0,
+            window_accepts: 0,
             learning_cap: 0.5,
             learning_rate_limit: 0.05,
             learning_energy_gained: 0.0,
@@ -219,11 +231,11 @@ impl SimState {
 
     #[inline]
     pub fn branching_factor(&self) -> f32 {
-        if self.branch_hist_ptr == 0 {
+        if self.branch_count == 0 {
             return 1.0;
         }
-        let sum: u32 = self.branch_hist[..self.branch_hist_ptr].iter().sum();
-        sum as f32 / self.branch_hist_ptr as f32
+        let sum: u32 = self.branch_hist[..self.branch_count].iter().sum();
+        sum as f32 / self.branch_count as f32
     }
 
     #[inline]
@@ -251,51 +263,64 @@ impl SimState {
         }
     }
 
-    /// PID controller for criticality maintenance
-    fn pid_update(&mut self) {
-        if !self.use_pid {
-            return;
+    pub fn configure_pid(&mut self, kp: f32, ki: f32, kd: f32, enable: bool) {
+        if [kp, ki, kd].iter().all(|gain| gain.is_finite()) {
+            self.pid_kp = kp;
+            self.pid_ki = ki;
+            self.pid_kd = kd;
+            self.use_pid = enable;
+            self.guard_integral_gain();
         }
-
-        let lambda_target = 1.0;
-        let error = self.lambda_hat - lambda_target;
-
-        // PID terms
-        self.pid_integral += error;
-        let derivative = error - self.pid_prev_error;
-
-        let correction = self.pid_kp * error
-            + self.pid_ki * self.pid_integral
-            + self.pid_kd * derivative;
-
-        // Apply correction to temperature
-        self.t = (self.t - correction).clamp(self.t_min, self.t_max);
-
-        self.pid_prev_error = error;
-        self.pid_updates += 1;
     }
 
-    /// Variance shaping (dual-loop control)
-    fn variance_shaping_update(&mut self) {
-        if !self.use_variance_shaping {
+    pub fn configure_variance(&mut self, gamma: f32, enable: bool) {
+        if gamma.is_finite() {
+            self.variance_gamma = gamma;
+            self.use_variance_shaping = enable;
+            self.guard_integral_gain();
+        }
+    }
+
+    fn guard_integral_gain(&mut self) {
+        if self.variance_gamma >= 0.4 && self.pid_ki < 0.0 {
+            self.pid_ki = 0.0;
+        }
+    }
+
+    fn pid_update(&mut self) {
+        if !self.use_pid || self.last_pid_trial == self.branch_trials {
             return;
         }
 
-        // Update variance EMA
-        if self.lambda_history.len() >= 2 {
-            let mean: f32 = self.lambda_history.iter().sum::<f32>() / self.lambda_history.len() as f32;
-            let variance: f32 = self.lambda_history.iter()
-                .map(|x| (x - mean).powi(2))
-                .sum::<f32>() / self.lambda_history.len() as f32;
-
-            self.var_ema = self.var_alpha * variance + (1.0 - self.var_alpha) * self.var_ema;
-
-            // Adjust temperature based on variance deficit
-            let var_error = self.var_ema - self.var_target;
-            let var_correction = self.variance_gamma * var_error;
-
-            self.t = (self.t + var_correction).clamp(self.t_min, self.t_max);
+        self.last_pid_trial = self.branch_trials;
+        if self.lambda_history.len() == MAX_BRANCH_HIST {
+            self.lambda_history.pop_front();
         }
+        self.lambda_history.push_back(self.lambda_hat);
+        self.update_lambda_volatility();
+
+        // Widen gain products so any finite f32 gain remains finite.
+        let error = 0.60_f64 - f64::from(self.lambda_hat);
+        let mut base = f64::from(self.t) + f64::from(self.pid_kp) * error
+            + f64::from(self.pid_kd) * (error - self.pid_prev_error);
+        if self.use_variance_shaping {
+            let alpha = f64::from(self.var_alpha);
+            self.var_ema = alpha * error.powi(2) + (1.0 - alpha) * self.var_ema;
+            base += f64::from(self.variance_gamma) * (f64::from(self.var_target) - self.var_ema);
+        }
+
+        let ki = f64::from(self.pid_ki);
+        let min = f64::from(self.t_min);
+        let max = f64::from(self.t_max);
+        let candidate = (self.pid_integral + error).clamp(-10.0, 10.0);
+        let proposed = base + ki * candidate;
+        let increment = ki * (candidate - self.pid_integral);
+        if !((proposed > max && increment > 0.0) || (proposed < min && increment < 0.0)) {
+            self.pid_integral = candidate;
+        }
+        self.t = (base + ki * self.pid_integral).clamp(min, max) as f32;
+        self.pid_prev_error = error;
+        self.pid_updates += 1;
     }
 
     /// Update temporal derivatives
@@ -315,34 +340,96 @@ impl SimState {
         self.prev_k = self.complexity_estimate;
     }
 
-    /// Metropolis acceptance criterion
-    fn metropolis_accept(&mut self, delta_f: f32) -> bool {
-        if !self.use_metropolis {
-            return true;
-        }
-
-        if delta_f <= 0.0 {
-            // Always accept improvements
-            self.metropolis_accepts += 1;
-            true
+    pub fn halt_reason(&self) -> u32 {
+        if self.code_len == 0 {
+            1
+        } else if self.e <= 0.0 {
+            2
         } else {
-            // Accept with probability exp(-ΔF / T)
-            let prob = (-delta_f / self.t).exp();
-            let accept = self.rng.gen_f32() < prob;
-
-            if accept {
-                self.metropolis_accepts += 1;
-            } else {
-                self.metropolis_rejects += 1;
-            }
-
-            accept
+            0
         }
+    }
+
+    pub fn set_metropolis(&mut self, enable: bool) {
+        if self.use_metropolis != enable {
+            self.window_decisions = 0;
+            self.window_accepts = 0;
+        }
+        self.use_metropolis = enable;
+    }
+
+    pub fn mutation_attempts(&self) -> u64 {
+        u64::from(self.metropolis_accepts) + u64::from(self.metropolis_rejects)
+    }
+
+    pub fn acceptance_rate(&self) -> Option<f64> {
+        let attempts = self.mutation_attempts();
+        (attempts > 0).then(|| f64::from(self.metropolis_accepts) / attempts as f64)
+    }
+
+    fn mutate_one(&mut self) -> Option<bool> {
+        let mut eligible: Vec<_> = self.code[..self.code_len].iter().enumerate()
+            .filter_map(|(i, op)| MUTATION_OPS.contains(op).then_some(i))
+            .collect();
+        if eligible.is_empty() {
+            return None;
+        }
+
+        let count = (eligible.len() as f64 * self.mutation_radius).round_ties_even() as usize;
+        let count = count.max(1);
+        let mut edits = Vec::with_capacity(count);
+        for i in 0..count {
+            let pick = self.rng.gen_range(i, eligible.len());
+            eligible.swap(i, pick);
+            let position = eligible[i];
+            let old = MUTATION_OPS.iter().position(|&op| op == self.code[position]).unwrap();
+            let replacement = self.rng.gen_range(0, MUTATION_OPS.len() - 1);
+            let replacement = replacement + usize::from(replacement >= old);
+            edits.push((position, MUTATION_OPS[replacement]));
+        }
+        Some(self.decide_mutation(&edits, Rng::gen_f64))
+    }
+
+    fn decide_mutation(&mut self, edits: &[(usize, u8)], draw: impl FnOnce(&mut Rng) -> f64) -> bool {
+        // Structural positions are unchanged, so their depth costs cancel.
+        let delta: i32 = edits.iter().map(|&(i, op)| {
+            proposal_cost(op) - proposal_cost(self.code[i])
+        }).sum();
+        let accepted = !self.use_metropolis || delta <= 0 ||
+            (self.t > 0.0 && draw(&mut self.rng) < (-f64::from(delta) / f64::from(self.t)).exp());
+
+        self.last_mutation_size = edits.len();
+        if accepted {
+            for &(i, op) in edits {
+                self.code[i] = op;
+            }
+            self.metropolis_accepts += 1;
+            self.mutations += 1;
+        } else {
+            self.metropolis_rejects += 1;
+        }
+
+        if self.use_metropolis && self.adaptive_mutation {
+            self.window_decisions += 1;
+            self.window_accepts += u32::from(accepted);
+            if self.window_decisions == 100 {
+                if self.window_accepts < 23 {
+                    self.mutation_radius *= 0.9;
+                } else if self.window_accepts > 30 {
+                    self.mutation_radius *= 1.1;
+                }
+                self.mutation_radius = self.mutation_radius.clamp(0.01, 0.5);
+                self.mutation_radius_updates += 1;
+                self.window_decisions = 0;
+                self.window_accepts = 0;
+            }
+        }
+        accepted
     }
 
     /// Execute a single step
     pub fn step(&mut self) {
-        if self.e <= 0.0 || self.code_len == 0 {
+        if self.halt_reason() != 0 {
             return;
         }
 
@@ -365,29 +452,10 @@ impl SimState {
         self.ip += 1;
         self.steps += 1;
 
-        // Update free energy
-        self.update_free_energy();
-
-        // Update lambda if we have history
-        if self.steps % 10 == 0 {
-            let lambda = self.branching_factor();
-            self.lambda_hat = lambda;
-            self.lambda_history.push_back(lambda);
-            if self.lambda_history.len() > 200 {
-                self.lambda_history.pop_front();
-            }
-            self.update_lambda_volatility();
-        }
-
-        // PID control
-        if self.use_pid && self.steps % self.pid_interval == 0 {
+        if self.steps % self.pid_interval == 0 {
             self.pid_update();
         }
-
-        // Variance shaping
-        if self.use_variance_shaping && self.steps % self.pid_interval == 0 {
-            self.variance_shaping_update();
-        }
+        self.update_free_energy();
 
         // Update derivatives
         if self.steps % 100 == 0 {
@@ -460,27 +528,21 @@ impl SimState {
 
     fn mutate_op(&mut self) {
         let p_mut = (0.2 + 0.6 * self.t).min(0.95);
-        if self.rng.gen_f32() < p_mut && self.code_len > 0 {
-            let i = self.rng.gen_range(0, self.code_len);
-            self.code[i] = OPS[self.rng.gen_range(0, OPS.len())];
-            self.mutations += 1;
+        if self.rng.gen_f32() < p_mut {
+            self.mutate_one();
         }
     }
 
     fn replicate_op(&mut self) {
-        if self.f > self.theta_rep && self.bank_size < MAX_BANK {
+        if self.e - self.t * self.s > self.theta_rep && self.bank_size < MAX_BANK {
             self.genome_bank[self.bank_size][..self.code_len].copy_from_slice(&self.code[..self.code_len]);
             self.genome_lens[self.bank_size] = self.code_len;
             self.bank_size += 1;
 
-            let burst = ((self.t * 3.0).max(1.0) as usize).min(self.code_len);
+            let burst = (self.t * 3.0).clamp(1.0, 6.0) as usize;
             for _ in 0..burst {
-                if self.code_len > 0 {
-                    let i = self.rng.gen_range(0, self.code_len);
-                    self.code[i] = OPS[self.rng.gen_range(0, OPS.len())];
-                }
+                self.mutate_one();
             }
-
             self.replications += 1;
         }
     }
@@ -548,7 +610,7 @@ impl SimState {
     }
 
     fn elite_load_op(&mut self) {
-        if self.f < 0.0 && self.elite_size > 0 {
+        if self.e - self.t * self.s < 0.0 && self.elite_size > 0 {
             let idx = self.rng.gen_range(0, self.elite_size);
             let elite_len = self.elite_lens[idx];
             self.code[..elite_len].copy_from_slice(&self.elite[idx][..elite_len]);
@@ -561,16 +623,19 @@ impl SimState {
 
     fn branch_op(&mut self) {
         let p_branch = (0.3 + 0.4 * self.t).min(0.9);
-        if self.rng.gen_f32() < p_branch {
+        let hit = self.rng.gen_f32() < p_branch;
+        if hit {
             self.mem[self.ptr] ^= 1;
-            if self.branch_hist_ptr < MAX_BRANCH_HIST {
-                self.branch_hist[self.branch_hist_ptr] = 1;
-                self.branch_hist_ptr += 1;
-            }
-        } else if self.branch_hist_ptr < MAX_BRANCH_HIST {
-            self.branch_hist[self.branch_hist_ptr] = 0;
-            self.branch_hist_ptr += 1;
         }
+        self.record_branch(hit);
+    }
+
+    fn record_branch(&mut self, hit: bool) {
+        let index = (self.branch_trials % MAX_BRANCH_HIST as u64) as usize;
+        self.branch_hist[index] = u32::from(hit);
+        self.branch_trials += 1;
+        self.branch_count = (self.branch_count + 1).min(MAX_BRANCH_HIST);
+        self.lambda_hat = self.branching_factor();
     }
 
     fn complexity_op(&mut self) {
@@ -584,5 +649,132 @@ impl SimState {
         if self.e > 0.0 {
             self.info_per_energy = self.complexity_estimate / self.e;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rolls_branch_observations_and_skips_stale_controller_updates() {
+        let mut sim = SimState::new(0, 1, 1, vec![b'+']);
+        assert_eq!(sim.branch_count, 0);
+        sim.pid_update();
+        assert_eq!(sim.pid_updates, 0);
+
+        for _ in 0..200 {
+            sim.record_branch(false);
+        }
+        assert_eq!(sim.branching_factor(), 0.0);
+        sim.configure_variance(0.0, false);
+        sim.configure_pid(10.0, 1.0, 0.0, true);
+        sim.pid_update();
+        assert_eq!(sim.t, sim.t_max);
+        assert_eq!(sim.pid_integral, 0.0);
+        sim.pid_update();
+        assert_eq!(sim.pid_updates, 1);
+
+        for _ in 0..200 {
+            sim.record_branch(true);
+        }
+        assert_eq!(sim.branch_count, 200);
+        assert_eq!(sim.lambda_hat, 1.0);
+        sim.configure_pid(1.0, -0.1, 0.0, true);
+        assert_eq!(sim.pid_ki, -0.1);
+        sim.configure_variance(0.4, true);
+        assert_eq!(sim.pid_ki, 0.0);
+        sim.configure_pid(1.0, -0.1, 0.0, true);
+        assert_eq!(sim.pid_ki, 0.0);
+        sim.configure_pid(f32::NAN, 9.0, 0.0, false);
+        assert!(sim.use_pid);
+        assert_eq!(sim.pid_kp, 1.0);
+
+        sim.steps = 49;
+        sim.s = 2.0;
+        sim.step();
+        assert!(sim.t < sim.t_max && sim.t > sim.t_min);
+        assert_eq!(sim.f, sim.e - sim.t * sim.s);
+        assert_eq!(sim.pid_updates, 2);
+    }
+
+    #[test]
+    fn forced_proposals_match_shared_python_fixture() {
+        for row in include_str!("../tests/mutation_decisions.csv").lines().skip(1) {
+            let fields: Vec<_> = row.split(',').collect();
+            let mut sim = SimState::new(42, 1, 1, b"[::::]".to_vec());
+            sim.set_metropolis(fields[0] == "1");
+            sim.t = fields[1].parse().unwrap();
+            let draw = fields[2].parse().unwrap();
+            let expected = fields[3] == "1";
+            assert_eq!(sim.decide_mutation(&[(1, b'>'), (2, b'>')], |_| draw), expected);
+            assert_eq!(&sim.code[..6], if expected { b"[>>::]" } else { b"[::::]" });
+            assert_eq!(sim.metropolis_accepts, u32::from(expected));
+            assert_eq!(sim.metropolis_rejects, u32::from(!expected));
+            assert_eq!(sim.last_mutation_size, 2);
+            assert_eq!(sim.e, 200.0);
+            assert_eq!(sim.s, 0.0);
+            assert_eq!(sim.mem[0], 0);
+        }
+    }
+
+    #[test]
+    fn adapts_only_after_complete_gated_windows() {
+        let mut sim = SimState::new(0, 1, 1, b":".to_vec());
+        sim.set_metropolis(true);
+        sim.t = 1.0;
+        for (window, (accepts, radius)) in [
+            (22, 0.09), (23, 0.09), (30, 0.09), (31, 0.099), (0, 0.0891),
+        ].into_iter().enumerate() {
+            for i in 0..100 {
+                sim.code[0] = b':';
+                assert_eq!(sim.mutation_radius_updates, window as u32);
+                let draw = if i < accepts { 0.0 } else { 0.9 };
+                assert_eq!(sim.decide_mutation(&[(0, b'>')], |_| draw), i < accepts);
+            }
+            assert_eq!(sim.mutation_radius_updates, window as u32 + 1);
+            assert!((sim.mutation_radius - radius).abs() < 1e-12);
+        }
+        assert_eq!(sim.mutation_attempts(), 500);
+        assert_eq!(sim.acceptance_rate(), Some(106.0 / 500.0));
+    }
+
+    #[test]
+    fn preserves_structural_and_unknown_bytes_and_replays_seed_zero() {
+        let program = b"[{x:::::::::::::::::::::::::}]";
+        let mut sim = SimState::new(0, 1, 1, program.to_vec());
+        let mut replay = SimState::new(0, 1, 1, program.to_vec());
+        // 25 editable cells at radius 0.1 round to two, ties to even.
+        for _ in 0..20 {
+            let before = sim.code;
+            assert_eq!(sim.mutate_one(), Some(true));
+            replay.mutate_one();
+            assert_eq!(sim.code, replay.code);
+            assert_eq!(&sim.code[..3], b"[{x");
+            assert_eq!(&sim.code[sim.code_len - 2..sim.code_len], b"}]");
+            assert_eq!(before.iter().zip(sim.code.iter()).filter(|(a, b)| a != b).count(), 2);
+        }
+
+        let mut empty = SimState::new(0, 1, 1, b"[{x}]".to_vec());
+        assert_eq!(empty.mutate_one(), None);
+        assert_eq!(empty.acceptance_rate(), None);
+    }
+
+    #[test]
+    fn replication_banks_the_original_and_gates_each_burst_edit() {
+        let mut sim = SimState::new(42, 1, 1, b"*".to_vec());
+        sim.t = 0.0;
+        sim.set_metropolis(true);
+        sim.step();
+        assert_eq!(sim.replications, 1);
+        assert_eq!(sim.genome_bank[0][0], b'*');
+        assert_ne!(sim.code[0], b'*');
+        assert_eq!(sim.acceptance_rate(), Some(1.0));
+
+        sim.code[0] = b'*';
+        sim.e = sim.theta_rep + 10.0;
+        sim.step();
+        assert_eq!(sim.replications, 1);
+        assert_eq!(sim.mutation_attempts(), 1);
     }
 }
