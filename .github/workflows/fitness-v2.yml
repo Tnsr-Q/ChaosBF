@@ -1,0 +1,25 @@
+name: Fitness v2 candidate
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  fitness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python3 -m unittest discover -s chaosbf/tests -p test_fitness_v2.py
+      - run: python3 chaosbf/benchmarks/fitness_v2.py --output "${{ runner.temp }}/fitness_v2.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fitness-v2-analysis
+          path: ${{ runner.temp }}/fitness_v2.json
