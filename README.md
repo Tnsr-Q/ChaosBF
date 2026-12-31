@@ -129,6 +129,12 @@ Paths in this section are relative to [chaosbf/](chaosbf/).
   target the older `chaosbf.py`. `examples/seed_programs.py` and
   `quickstart.sh` rely on a machine-specific source path.
 
+## Lineage Observatory
+
+Record a zoom-grid population and inspect its ancestry, fitness and final tape
+bytes in a standalone offline HTML replay. The [Observatory guide](chaosbf/docs/lineage_observatory.md)
+provides the reference commands, recording schema and browser checks.
+
 ## MAP-Elites archives
 
 Both Python grids export versioned run history. See the [grid migration guide](chaosbf/docs/grid_contracts.md)

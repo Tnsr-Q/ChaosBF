@@ -27,7 +27,10 @@ class ArchiveInspection:
                 yield leaf['cell_id'], by_id[leaf['champion_id']]
 
 
-def _validate(data):
+def validate_archive(data):
+    """Validate the current archive contract and its evaluation references."""
+    if data.get('schema_version') != ARCHIVE_VERSION:
+        raise ValueError("Unsupported grid archive version.")
     from grid_contracts import GRID_FEATURE_VERSION, LATENT_AXES, MANUAL_AXES
     from chaosbf_v3 import COST_POLICY, FITNESS_VERSION
 
@@ -91,7 +94,7 @@ def read_archive(filepath, *, expected_model=None):
     version = data.get('schema_version')
     if version == ARCHIVE_VERSION:
         try:
-            _validate(data)
+            validate_archive(data)
         except KeyError as exc:
             raise ValueError(f"Archive is missing required field {exc}.") from exc
         if expected_model is not None and expected_model != data['contract']['model']:
@@ -113,9 +116,7 @@ def read_archive(filepath, *, expected_model=None):
 
 def write_archive(filepath, data):
     """Validate and replace an archive after writing it successfully."""
-    if data.get('schema_version') != ARCHIVE_VERSION:
-        raise ValueError("Only current grid archives can be written.")
-    _validate(data)
+    validate_archive(data)
     target = Path(filepath)
     target.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=target.parent, delete=False) as output:

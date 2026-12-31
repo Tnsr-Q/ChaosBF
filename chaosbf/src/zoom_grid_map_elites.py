@@ -102,6 +102,9 @@ class ZoomGridMAPElites:
         *,
         model: Optional[AURORADescriptors] = None,
         model_path: Optional[str] = None,
+        use_metropolis: bool = False,
+        observe_vm=None,
+        observe_admission=None,
     ):
         if n_dims not in (4, 6):
             raise ValueError("Expected 4 manual dimensions or 6 with a trained model.")
@@ -122,6 +125,9 @@ class ZoomGridMAPElites:
                 raise ValueError("6D mode requires a trained AURORA model.")
             self._model = model.frozen_snapshot()
 
+        self.use_metropolis = use_metropolis
+        self.observe_vm = observe_vm
+        self.observe_admission = observe_admission
         self.n_dims = n_dims
         self.initial_bins = initial_bins
         self.max_depth = max_depth
@@ -145,7 +151,8 @@ class ZoomGridMAPElites:
         self._window_discoveries = 0
 
     def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
-        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model)
+        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model,
+                               use_metropolis=self.use_metropolis, observe_vm=self.observe_vm)
 
     def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> tuple[float, np.ndarray]:
         """Measure a genome without adding an evaluation to the archive."""
@@ -225,6 +232,8 @@ class ZoomGridMAPElites:
             self.leaves[path] = GridNode(path, bounds)
         node = self.leaves[path]
         improved = node.add(record)
+        if self.observe_admission is not None:
+            self.observe_admission(record, path, improved)
         self.evaluations += 1
         self.vm_ticks += ticks
         self.improvements += improved
@@ -312,15 +321,15 @@ class ZoomGridMAPElites:
         return min((node.champion for node in self.leaves.values()),
                    key=champion_order, default=None)
 
-    def export_grid(self, filepath: str):
-        """Export the complete archive, including original descriptor values."""
+    def archive_data(self):
+        """Return the full archive before serialization."""
         records = sorted((record for node in self.leaves.values() for record in node.history),
                          key=lambda record: record.evaluation_id)
         coarse_capacity = self.initial_bins ** self.n_dims
-        data = {
+        return {
             'schema_version': ARCHIVE_VERSION,
             'runner': 'zoom_grid',
-            'contract': evaluation_contract(self._model),
+            'contract': evaluation_contract(self._model, use_metropolis=self.use_metropolis),
             'config': {
                 'n_dims': self.n_dims,
                 'axes': list(MANUAL_AXES + (LATENT_AXES if self._model else ())),
@@ -366,7 +375,9 @@ class ZoomGridMAPElites:
             ],
             'evaluations': [record.to_dict() for record in records],
         }
-        write_archive(filepath, data)
+    def export_grid(self, filepath: str):
+        """Export the complete archive, including original descriptor values."""
+        write_archive(filepath, self.archive_data())
 
 
 def main():
@@ -383,6 +394,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42,
                        help='RNG seed')
     parser.add_argument('--steps', type=int, default=2000, help='VM ticks per evaluation')
+    parser.add_argument('--metropolis', action='store_true', help='Gate VM mutation proposals')
     parser.add_argument('--n-dims', type=int, choices=(4, 6), default=4)
     parser.add_argument('--model', help='Trained AURORA .npz model for 6D mode')
     parser.add_argument('--output', default='zoom_grid',
@@ -402,7 +414,7 @@ def main():
     try:
         zgme = ZoomGridMAPElites(
             n_dims=args.n_dims, initial_bins=args.initial_bins, max_depth=args.max_depth,
-            steps_per_eval=args.steps, seed=args.seed, model_path=args.model
+            steps_per_eval=args.steps, seed=args.seed, model_path=args.model, use_metropolis=args.metropolis
         )
         if args.iterations < 0:
             raise ValueError("Iterations must be nonnegative.")
