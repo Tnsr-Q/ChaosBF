@@ -40,8 +40,15 @@ class PassiveReads(unittest.TestCase):
                     self.assertEqual(entropy, vm.sense_entropy())
                     self.assertEqual(before, (vm.rng.getstate(), vm.E_window_start))
                     self.assertEqual(stats['steps'], tick)
-                    self.assertTrue(all(math.isfinite(x) for x in stats.values()))
-                    self.assertEqual(stats['pid_updates'], tick // 50 if pid else 0)
+                    missing = {'branching_factor', 'branch_rate', 'lambda_dev'}
+                    if 'metropolis_acceptance_rate' in stats:
+                        missing.add('metropolis_acceptance_rate')
+                    for key, value in stats.items():
+                        if key in missing:
+                            self.assertIsNone(value, key)
+                        else:
+                            self.assertTrue(math.isfinite(value), key)
+                    self.assertEqual(stats['pid_updates'], 0)
                     if not stats['pid_updates']:
                         for key in ('pid_p', 'pid_i', 'pid_d'):
                             self.assertEqual(stats[key], 0)

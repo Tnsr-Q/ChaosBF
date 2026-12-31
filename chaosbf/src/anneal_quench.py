@@ -6,7 +6,7 @@ Scripted thermal cycles that demonstrate phase transitions and complexity bursts
 This produces the "money plot" that reviewers love: ΔK/Δt surges at quench edges.
 
 Protocol:
-1. Anneal: Gradually raise T until λ > λ_threshold (typically 1.3)
+1. Anneal: Gradually raise T until λ > λ_threshold (default 1.3 disables the trigger)
 2. Quench: Rapidly cool T to baseline
 3. Measure: Track ΔK/Δt (complexity burst) during quench
 4. Repeat: Multiple cycles to show reproducibility
@@ -51,7 +51,7 @@ class AnnealQuenchStorm:
             E_initial: Initial energy
             T_baseline: Baseline temperature (cold state)
             T_max: Maximum temperature (hot state)
-            lambda_threshold: Branching factor threshold for quench trigger
+            lambda_threshold: Branch hit rate threshold for quench trigger
             anneal_rate: Temperature increase per cycle
             quench_rate: Temperature decrease per cycle (rapid)
             steps_per_cycle: Execution steps per thermal cycle
@@ -146,7 +146,7 @@ class AnnealQuenchStorm:
                 K_prev = K_current
                 
                 # Check threshold
-                if stats['branching_factor'] > self.lambda_threshold:
+                if stats['branch_count'] and stats['branching_factor'] > self.lambda_threshold:
                     if verbose:
                         print(f"  λ = {stats['branching_factor']:.3f} > {self.lambda_threshold} at T = {cbf.T:.3f}")
                     break
@@ -297,9 +297,8 @@ class AnnealQuenchStorm:
         
         # Plot 2: Branching Factor
         axes[1].plot(time, lambda_vals, 'k-', linewidth=2, label='λ')
-        axes[1].axhline(1.0, color='red', linestyle='--', alpha=0.7, label='Critical (λ=1)')
         axes[1].axhline(self.lambda_threshold, color='orange', linestyle='--', alpha=0.7, label=f'Threshold ({self.lambda_threshold})')
-        axes[1].set_ylabel('Branching Factor λ', fontweight='bold')
+        axes[1].set_ylabel('Branch hit rate', fontweight='bold')
         axes[1].legend(loc='upper right')
         axes[1].grid(True, alpha=0.3)
         
@@ -377,7 +376,7 @@ def main():
     parser.add_argument('--T-max', type=float, default=1.5,
                        help='Maximum temperature')
     parser.add_argument('--lambda-threshold', type=float, default=1.3,
-                       help='Branching factor threshold for quench')
+                       help='Branch hit rate threshold for quench')
     parser.add_argument('--cycles', type=int, default=5,
                        help='Number of anneal-quench cycles')
     parser.add_argument('--seed', type=int, default=42,

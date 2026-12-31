@@ -141,7 +141,7 @@ class AURORAMAPElites:
         
         # Hand-crafted descriptors (4D)
         hand_crafted = np.array([
-            stats['lambda_dev'],
+            stats['lambda_dev'] if stats['branch_count'] else -1.0,
             stats['info_per_energy'],
             stats['entropy_slope'],
             stats['volatility']

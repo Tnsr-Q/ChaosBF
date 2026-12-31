@@ -9,17 +9,35 @@ and seeded experiments.
 import random
 import secrets
 import zlib
-from math import log2, exp
-from typing import List, Optional, Dict, Tuple, Deque
-import sys
+from math import log2, exp, isfinite
+from typing import List, Optional, Dict, Sequence
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, replace
 from collections import deque
 import numpy as np
 
 
 OPS = "><+-[].,^v:;?*@=!{}#%~"
-SAFE_OPS = "><+-.,^v:?*@=!#%~"
+SAFE_OPS = "><+-.,^v:?*@=!#%~"  # Historical search emitter alphabet
+
+# VM proposals include every nonstructural opcode and never replace an op
+# with itself. Every legal edit has an equally likely reverse at fixed radius.
+MUTATION_OPS = ''.join(op for op in OPS if op not in '[]{}')
+MUTATION_CHOICES = {op: MUTATION_OPS.replace(op, '') for op in MUTATION_OPS}
+
+# Signed changes in simulated energy, before depth and write charges.
+LEGACY_COST_POLICY = 1
+COST_POLICY = 2
+_BASE_DELTAS = {
+    '>': -1, '<': -1, '+': -2, '-': -2, '.': -1, ',': -1,
+    '^': -1, 'v': -1, ':': 0, ';': 0, '?': -2, '*': -10, '@': -6,
+    '=': 0, '!': -1, '{': -2, '}': 0, '#': 0, '%': -1, '~': -1,
+}
+_COST_POLICIES = {
+    COST_POLICY: _BASE_DELTAS,
+    LEGACY_COST_POLICY: {**_BASE_DELTAS, '-': 1, '~': 5},
+}
+LEARNING_WINDOW = 1000
 
 
 def K(b: str) -> float:
@@ -61,8 +79,63 @@ def ema(value: float, prev_ema: float, alpha: float = 0.2) -> float:
     return alpha * value + (1 - alpha) * prev_ema
 
 
+@dataclass(frozen=True)
+class ControllerConfig:
+    """Validated, active settings for the branch hit rate controller."""
+    kp: float
+    ki: float
+    kd: float
+    gamma: float
+    anti_windup: bool
+    branch_target: float
+    integral_limit: float
+    pid_interval: int
+    var_target: float
+    var_alpha: float
+    T_min: float
+    T_max: float
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if not isfinite(value):
+                raise ValueError(f"{name} must be finite")
+        if not isinstance(self.anti_windup, bool):
+            raise ValueError("anti_windup must be a boolean")
+        if not isinstance(self.pid_interval, int) or self.pid_interval < 1:
+            raise ValueError("pid_interval must be a positive integer")
+        if not 0 <= self.branch_target <= 1 or self.integral_limit < 0:
+            raise ValueError("branch_target must be in [0, 1] and integral_limit nonnegative")
+        if not 0 <= self.var_alpha <= 1 or self.var_target < 0:
+            raise ValueError("var_alpha must be in [0, 1] and var_target nonnegative")
+        if self.T_min >= self.T_max:
+            raise ValueError("T_min must be less than T_max")
+        if self.ki < 0 and (self.gamma >= 0.4 or not self.anti_windup):
+            object.__setattr__(self, "ki", 0.0)
+
+
+def _controller_parameter(name):
+    """Route direct writes, including legacy gain aliases, through validation."""
+    return property(
+        lambda vm: getattr(vm._controller, name),
+        lambda vm, value: vm.configure_controller(**{name: value}),
+    )
+
+
 class ChaosBFv3:
     """A single v3 interpreter with its own tape, controller and random stream."""
+
+    kp = pid_kp = _controller_parameter("kp")
+    ki = pid_ki = _controller_parameter("ki")
+    kd = pid_kd = _controller_parameter("kd")
+    gamma = variance_shaping_gamma = _controller_parameter("gamma")
+    anti_windup = _controller_parameter("anti_windup")
+    branch_target = _controller_parameter("branch_target")
+    integral_limit = _controller_parameter("integral_limit")
+    pid_interval = _controller_parameter("pid_interval")
+    var_target = _controller_parameter("var_target")
+    var_alpha = _controller_parameter("var_alpha")
+    T_min = _controller_parameter("T_min")
+    T_max = _controller_parameter("T_max")
     
     def __init__(
         self,
@@ -104,7 +177,12 @@ class ChaosBFv3:
         # Lyapunov estimation
         track_lyapunov: bool = False,
         verbose: bool = False,
-        quiet: Optional[bool] = None
+        quiet: Optional[bool] = None,
+        cost_policy: int = COST_POLICY,
+        anti_windup: bool = True,
+        branch_target: float = 0.60,
+        integral_limit: float = 10.0,
+        mutation_radius: float = 0.1
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
@@ -125,6 +203,9 @@ class ChaosBFv3:
         self.O = ""
         
         # Thermodynamic state
+        if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
+            raise ValueError(f"Unknown cost policy: {cost_policy!r}")
+        self.cost_policy = cost_policy
         self.E = E
         self.E_initial = E
         self.T = T
@@ -138,10 +219,14 @@ class ChaosBFv3:
         self.G = []
         self.elite = []
         
-        # Criticality tracking with windowed estimator
+        # Each opening brace contributes exactly one trial, even on a miss.
+        if not isinstance(lambda_window, int) or lambda_window < 1:
+            raise ValueError("lambda_window must be a positive integer")
         self.lambda_window = lambda_window
         self.branch_children = deque(maxlen=lambda_window)
-        self.branch_parents = deque(maxlen=lambda_window)
+        self.branch_trials = 0
+        self.branch_hits = 0
+        self._last_pid_trial = 0
         self.lambda_history = deque(maxlen=lambda_window)
         
         # Local entropy cache
@@ -149,12 +234,14 @@ class ChaosBFv3:
         
         # PID controller state
         self.use_pid = use_pid
-        self.kp = kp
-        self.ki = ki
-        self.kd = kd
-        self.pid_interval = pid_interval
-        self.T_min = T_min
-        self.T_max = T_max
+        if not isfinite(T):
+            raise ValueError("T must be finite")
+        self._controller = ControllerConfig(
+            kp=kp, ki=ki, kd=kd, gamma=gamma, anti_windup=anti_windup,
+            branch_target=branch_target, integral_limit=integral_limit,
+            pid_interval=pid_interval, var_target=var_target, var_alpha=var_alpha,
+            T_min=T_min, T_max=T_max,
+        )
         self.pid_integral = 0.0
         self.pid_prev_error = 0.0
         self.pid_p = 0.0
@@ -163,28 +250,35 @@ class ChaosBFv3:
         
         # Variance shaping (dual-loop control)
         self.use_variance_shaping = use_variance_shaping
-        self.gamma = gamma
-        self.var_target = var_target
-        self.var_alpha = var_alpha
         self.var_ema = 0.0
+        self.pid_variance = 0.0
         
-        # Mutation parameters
+        # Retain the grammar settings for API compatibility. VM proposals
+        # now always preserve structural instructions, even with the gate off.
         self.grammar_aware = grammar_aware
         self.wild_mutation_rate = wild_mutation_rate
         self.adaptive_mutation = adaptive_mutation
         
         # Learning parameters
+        if not 0 <= learning_rate_limit <= 0.05:
+            raise ValueError("learning_rate_limit must be between 0 and 0.05")
+        if not 0 <= learning_cap:
+            raise ValueError("learning_cap must be nonnegative")
         self.learning_cap = learning_cap
         self.learning_rate_limit = learning_rate_limit
-        self.learning_energy_gained = 0.0
-        self.learning_window_start = 0
+        self.learning_credit_total = 0.0
+        self._start_learning_window(0)
         
         # Metropolis acceptance
         self.use_metropolis = use_metropolis
         self.metropolis_accepts = 0
         self.metropolis_rejects = 0
-        self.metropolis_target_acceptance = (0.23, 0.30)  # Classic MCMC sweet spot
-        self.mutation_radius = 0.1  # Adaptive mutation radius
+        self.metropolis_target_acceptance = (0.23, 0.30)
+        self.mutation_radius = mutation_radius
+        self.mutation_radius_updates = 0
+        self.last_mutation_size = 0
+        self._window_accepts = 0
+        self._window_decisions = 0
         
         # Lyapunov estimation
         self.track_lyapunov = track_lyapunov
@@ -205,15 +299,6 @@ class ChaosBFv3:
         self.dS_dt_ema = 0.0
         self.dK_dt_ema = 0.0
         self.entropy_slope_alpha = 0.2
-        
-        # Volatility tracking
-        self.lambda_volatility = 0.0
-        
-          # PID controller
-        self.pid_kp = 0.3
-        self.pid_ki = 0.05
-        self.pid_kd = 0.05
-        self._apply_controller_sanity_guard()
         
         # Energy window for descriptor computation
         self.E_window_start = E
@@ -292,38 +377,14 @@ class ChaosBFv3:
             return min(dH * self.T, max_credit)  # Positive (credit)
     
     def landauer_cost(self, cell_value_before: int, cell_value_after: int) -> float:
-        """
-        Calculate Landauer cost for information erasure (legacy method).
-        
-        Charge energy when a write reduces local Shannon information.
-        """
-        # Simple proxy: if we're resetting to 0, charge Landauer cost
-        if cell_value_before != 0 and cell_value_after == 0:
-            return -0.5  # Small Landauer cost
-        return 0.0
-    
+        """Apply the fixed nonzero-to-zero write charge in both cost policies."""
+        return -0.5 if cell_value_before != 0 and cell_value_after == 0 else 0.0
+
     def deltaE(self, op: str, depth: int = 0) -> float:
-        """Calculate energy change for an operation."""
-        leak = 0.0
-        if op in '[]{}':
-            leak = min(self.leak_max, 1.0 + depth / 3.0)
-        
-        base_costs = {
-            '>': -1, '<': -1,
-            '+': -2, '-': +1,
-            '.': -1, ',': -1,
-            '^': -1, 'v': -1,
-            ':': 0,
-            ';': 0,  # Pure entropy operation
-            '?': -2, '*': -10, '@': -6,
-            '=': 0,  # Energy gain calculated separately
-            '!': -1,
-            '{': -2, '}': 0,
-            '#': 0, '%': -1, '~': +5
-        }
-        
-        return base_costs.get(op, 0) - leak
-    
+        """Signed base change including depth, excluding write and learning effects."""
+        leak = min(self.leak_max, 1.0 + depth / 3.0) if op in '[]{}' else 0.0
+        return _COST_POLICIES[self.cost_policy].get(op, 0) - leak
+
     def local_deltaE_map(self, code: List[str]) -> np.ndarray:
         """
         Compute local energy cost map for energy-aware crossover.
@@ -343,105 +404,53 @@ class ChaosBFv3:
         
         return costs
     
-    def mutate_one(self):
-        """Grammar-aware mutation with adaptive bias and Metropolis gating."""
-        if not self.code:
-            return
-        
-        # Store state for Metropolis
+    @property
+    def mutation_radius(self) -> float:
+        return self._mutation_radius
+
+    @mutation_radius.setter
+    def mutation_radius(self, value: float):
+        self._mutation_radius = min(0.5, max(0.01, value))
+
+    @property
+    def metropolis_acceptance_rate(self) -> Optional[float]:
+        decisions = self.metropolis_accepts + self.metropolis_rejects
+        return self.metropolis_accepts / decisions if decisions else None
+
+    def mutate_one(self) -> Optional[bool]:
+        """Decide one complete proposal. Return None if no edit is possible."""
+        eligible = [i for i, op in enumerate(self.code) if op in MUTATION_CHOICES]
+        if not eligible:
+            return None
+
+        k = max(1, round(len(eligible) * self.mutation_radius))
+        candidate = self.code.copy()
+        for i in self.rng.sample(eligible, k):
+            candidate[i] = self.rng.choice(MUTATION_CHOICES[self.code[i]])
+
+        # A heuristic on static instruction costs. Editing code does not
+        # itself change the tape, energy or entropy.
+        accepted = True
         if self.use_metropolis:
-            F_before = self.free_energy()
-        
-        i = self.rng.randrange(len(self.code))
-        c = self.code[i]
-        old_op = c
-        
-        # Adaptive mutation: bias location based on λ
-        if self.adaptive_mutation:
-            lambda_hat = self.branching_factor()
-            
-            # If λ < 1, bias mutations inside loop bodies (create branches)
-            # If λ > 1, bias mutations outside loops (consolidate)
-            in_loop = self._is_in_loop(i)
-            
-            if lambda_hat < 1.0 and not in_loop:
-                # Try to find a position inside a loop
-                loop_positions = self._find_loop_positions()
-                if loop_positions:
-                    i = self.rng.choice(loop_positions)
-                    c = self.code[i]
-            elif lambda_hat > 1.0 and in_loop:
-                # Try to find a position outside loops
-                non_loop_positions = self._find_non_loop_positions()
-                if non_loop_positions:
-                    i = self.rng.choice(non_loop_positions)
-                    c = self.code[i]
-        
-         # Grammar-aware mutation
-        if self.grammar_aware and self.rng.random() > self.wild_mutation_rate:
-            if c in '[]{}':                return  # Don't mutate brackets in safe mode
-            else:
-                self.code[i] = self.rng.choice(SAFE_OPS)
+            delta = self._estimate_energy_cost(candidate) - self._estimate_energy_cost(self.code)
+            if delta > 0:
+                accepted = self.T > 0 and self.rng.random() < exp(-delta / self.T)
+
+        self.last_mutation_size = k
+        if accepted:
+            self.code = candidate
+            self.mutations += 1
+            self.metropolis_accepts += 1
         else:
-            self.code[i] = self.rng.choice(OPS)
-            self.mutations_wild += 1
-        
-        # Metropolis acceptance
-        if self.use_metropolis:
-            F_after = self.free_energy()
-            dF = F_after - F_before
-            
-            if dF > 0:  # Uphill in free energy
-                p_accept = min(1.0, exp(-dF / max(0.01, self.T)))
-                if self.rng.random() > p_accept:
-                    # Reject mutation
-                    self.code[i] = old_op
-                    self.metropolis_rejects += 1
-                    return
-                self.metropolis_accepts += 1
-        
-        self.mutations += 1
-        
-        # Acceptance-rate targeting (tune mutation radius every 100 steps)
-        if self.use_metropolis and (self.metropolis_accepts + self.metropolis_rejects) % 100 == 0:
-            self._tune_mutation_radius()
-    
-    def _is_in_loop(self, pos: int) -> bool:
-        """Check if position is inside a loop."""
-        depth = 0
-        for i in range(pos):
-            if self.code[i] in '[{':
-                depth += 1
-            elif self.code[i] in ']}':
-                depth = max(0, depth - 1)
-        return depth > 0
-    
-    def _find_loop_positions(self) -> List[int]:
-        """Find all positions inside loops."""
-        positions = []
-        depth = 0
-        for i, c in enumerate(self.code):
-            if c in '[{':
-                depth += 1
-            elif c in ']}':
-                depth = max(0, depth - 1)
-            if depth > 0:
-                positions.append(i)
-        return positions
-    
-    def _find_non_loop_positions(self) -> List[int]:
-        """Find all positions outside loops."""
-        positions = []
-        depth = 0
-        for i, c in enumerate(self.code):
-            if c in '[{':
-                depth += 1
-            elif c in ']}':
-                depth = max(0, depth - 1)
-            if depth == 0:
-                positions.append(i)
-        return positions
-    
+            self.metropolis_rejects += 1
+
+        if self.use_metropolis and self.adaptive_mutation:
+            self._window_decisions += 1
+            self._window_accepts += int(accepted)
+            if self._window_decisions == 100:
+                self._tune_mutation_radius()
+        return accepted
+
     def crossover_energy_aware(self, mate_code: str):
         """
         Energy-aware crossover: cut at minimal ΔE valleys.
@@ -483,83 +492,48 @@ class ChaosBFv3:
         mate = self.rng.choice(self.G)
         self.crossover_energy_aware(mate)
     
-    def replicate(self):
-        """Replicate with Metropolis acceptance criterion."""
-        g = ''.join(self.code)
-        
-        # Metropolis acceptance
-        if self.use_metropolis:
-            dF = self.free_energy() - self.theta
-            if dF < 0:
-                # Accept with probability exp(-dF/T)
-                p_accept = min(1.0, exp(-abs(dF) / max(0.01, self.T)))
-                if self.rng.random() > p_accept:
-                    self.metropolis_rejects += 1
-                    return None
-                self.metropolis_accepts += 1
-        
-        self.G.append(g)
-        
-        # Mutation burst
-        burst_size = max(1, int(self.T * 3))
-        for _ in range(burst_size):
-            if self.code:
-                self.mutate_one()
-        
+    def replicate(self) -> Optional[str]:
+        """Bank a pre-burst copy above the resource threshold, then propose edits."""
+        if not self.code or self.free_energy() <= self.theta:
+            return None
+
+        genome = ''.join(self.code)
+        self.G.append(genome)
         self.replications += 1
-        return g
-    
+        for _ in range(max(1, int(self.T * 3))):
+            self.mutate_one()
+        return genome
+
+    def _start_learning_window(self, tick: int):
+        """Fix the allowance before the first instruction of each window."""
+        self.learning_window_start = tick
+        self.learning_budget = self.learning_rate_limit * max(0.0, self.E)
+        self.learning_energy_gained = 0.0
+
     def learn(self):
-        """
-        Peephole optimization with rate-limited energy credit.
-        
-        Prevents learning bursts from leveraging stale ΔF samples.
-        """
-        s_before = ''.join(self.code)
-        
-        # Check rate limit
-        steps_since_window = self.steps_executed - self.learning_window_start
-        if steps_since_window >= 1000:
-            self.learning_energy_gained = 0.0
-            self.learning_window_start = self.steps_executed
-        
-        # Calculate energy cost before optimization
-        E_before = self._estimate_energy_cost(s_before)
-        
-        # Apply peephole optimizations
-        s_after = s_before.replace('+-', '').replace('-+', '')
-        s_after = s_after.replace('><', '').replace('<>', '')
-        
-        if s_before == s_after:
+        """Remove cancelling pairs and credit only the available allowance."""
+        before = ''.join(self.code)
+        after = before.replace('+-', '').replace('-+', '')
+        after = after.replace('><', '').replace('<>', '')
+        if before == after:
             return
-        
-        # Calculate energy cost after optimization
-        E_after = self._estimate_energy_cost(s_after)
-        
-        # Energy saved
-        dE = E_before - E_after
-        
-        # Entropy change
-        dS = max(0.0, K(s_before) - K(s_after)) * 0.1
-        
-        # Free energy gain
-        dF = dE - self.T * dS
-        
-        # Credit with rate limit
-        if dF > 0:
-            max_gain = self.learning_rate_limit * self.E
-            available = max_gain - self.learning_energy_gained
-            
-            if available > 0:
-                energy_gain = min(self.learning_cap * dF, available)
-                self.E += energy_gain
-                self.learning_energy_gained += energy_gain
-                self.learns += 1
-        
-        self.code = list(s_after)
-    
-    def _estimate_energy_cost(self, code: str) -> float:
-        """Estimate total energy cost of executing a code segment."""
+
+        self.code = list(after)
+        available = self.learning_budget - self.learning_energy_gained
+        if available <= 0:
+            return
+
+        saved = self._estimate_energy_cost(before) - self._estimate_energy_cost(after)
+        complexity_loss = max(0.0, K(before) - K(after)) * 0.1
+        credit = min(self.learning_cap * (saved - self.T * complexity_loss), available)
+        if credit > 0:
+            self.E += credit
+            self.learning_energy_gained += credit
+            self.learning_credit_total += credit
+            self.learns += 1
+
+    def _estimate_energy_cost(self, code: Sequence[str]) -> float:
+        """Static sum of absolute instruction costs under the active policy."""
         cost = 0.0
         depth = 0
         for c in code:
@@ -569,105 +543,81 @@ class ChaosBFv3:
                 depth = max(0, depth - 1)
             cost += abs(self.deltaE(c, depth))
         return cost
-    
+
     def _tune_mutation_radius(self):
-        """
-        Tune mutation radius to target acceptance rate of 0.23-0.30.
-        
-        If acceptance < 0.15: shrink radius (too many rejections)
-        If acceptance > 0.35: expand radius (too many acceptances)
-        """
-        total = self.metropolis_accepts + self.metropolis_rejects
-        if total == 0:
-            return
-        
-        acceptance_ratio = self.metropolis_accepts / total
-        
-        if acceptance_ratio < 0.15:
-            self.mutation_radius *= 0.9  # Shrink
-        elif acceptance_ratio > 0.35:
-            self.mutation_radius *= 1.1  # Expand
-        
-        # Clamp to reasonable range
-        self.mutation_radius = max(0.01, min(0.5, self.mutation_radius))
-    
-    def _apply_controller_sanity_guard(self):
-        """
-        Controller sanity guard: prevent negative ki with high gamma or no anti-windup.
-        
-        CMA-ES can find negative ki, but this causes integral windup issues
-        unless variance term gamma < 0.4 and anti-windup is active.
-        """
-        if self.pid_ki < 0:
-            if self.variance_shaping_gamma >= 0.4 or not self.use_variance_shaping:
-                # Unsafe: force ki to zero
-                import warnings
-                warnings.warn(
-                    f"Negative ki={self.pid_ki:.4f} with gamma={self.variance_shaping_gamma:.4f}. "
-                    f"Forcing ki=0 to prevent integral windup."
-                )
-                self.pid_ki = 0.0
-    
+        """Update once per disjoint block of 100 gated decisions."""
+        low, high = self.metropolis_target_acceptance
+        rate = self._window_accepts / self._window_decisions
+        if rate < low:
+            self.mutation_radius *= 0.9
+        elif rate > high:
+            self.mutation_radius *= 1.1
+        self.mutation_radius_updates += 1
+        self._window_accepts = self._window_decisions = 0
+
+    def configure_controller(self, **changes):
+        """Validate a set of changes atomically and bound any existing integral."""
+        self._controller = replace(self._controller, **changes)
+        self.pid_integral = max(-self.integral_limit, min(self.pid_integral, self.integral_limit))
+
     def free_energy(self) -> float:
         """Compute free energy F = E - T*S."""
         return self.E - self.T * self.S
-    
-    def branching_factor(self) -> float:
-        """Estimate branching factor using windowed ratio."""
-        if not self.branch_children or not self.branch_parents:
-            return 1.0
-        
-        total_children = sum(self.branch_children)
-        total_parents = sum(self.branch_parents) + 1e-6
-        
-        return total_children / total_parents
-    
+
+    def branching_factor(self) -> Optional[float]:
+        """Legacy name for the observed hit fraction in the latest branch trials."""
+        if not self.branch_children:
+            return None
+        return sum(self.branch_children) / len(self.branch_children)
+
+    def _branch_summary(self) -> str:
+        rate = self.branching_factor()
+        return "n/a (0 trials)" if rate is None else f"{rate:.3f} ({len(self.branch_children)} trials)"
+
     def lambda_volatility_estimate(self) -> float:
-        """Estimate volatility (std dev) of λ over window."""
+        """Standard deviation of the rates sampled by PID updates."""
         if len(self.lambda_history) < 2:
             return 0.0
-        
-        return float(np.std(list(self.lambda_history)))
-    
+        return float(np.std(self.lambda_history))
+
     def update_pid_controller(self):
-        """Update temperature using PID + variance shaping."""
-        if not self.use_pid:
+        """Apply one correction per fresh observation, skipping empty or stale windows."""
+        if not self.use_pid or self.branch_trials == self._last_pid_trial:
             return
-        
-        lambda_hat = self.branching_factor()
-        self.lambda_history.append(lambda_hat)
-        
-        # Fast PID on λ
-        error = lambda_hat - 1.0
+        rate = self.branching_factor()
+        if rate is None:
+            return
+        self._last_pid_trial = self.branch_trials
+        self.lambda_history.append(rate)
+
+        # Higher temperatures increase the probability of a hit.
+        error = self.branch_target - rate
         self.pid_p = self.kp * error
-        self.pid_integral += error
-        self.pid_i = self.ki * self.pid_integral
         self.pid_d = self.kd * (error - self.pid_prev_error)
-        
-        dT_pid = self.pid_p + self.pid_i + self.pid_d
-        
-        # Slow variance shaping
-        dT_var = 0.0
+        self.pid_variance = 0.0
         if self.use_variance_shaping:
-            # Update variance EMA
-            var_current = (lambda_hat - 1.0) ** 2
-            self.var_ema = ema(var_current, self.var_ema, self.var_alpha)
-            
-            # Variance shaping: target a little wiggle
-            var_error = self.var_target - self.var_ema
-            dT_var = self.gamma * var_error
-        
-        # Combined update
-        self.T += dT_pid + dT_var
-        self.T = max(self.T_min, min(self.T_max, self.T))
-        
+            self.var_ema = ema(error ** 2, self.var_ema, self.var_alpha)
+            self.pid_variance = self.gamma * (self.var_target - self.var_ema)
+
+        # Freeze only an integral increment that would deepen saturation.
+        # Using the change in the I term handles either sign of ki.
+        candidate = max(-self.integral_limit, min(self.integral_limit, self.pid_integral + error))
+        base = self.T + self.pid_p + self.pid_d + self.pid_variance
+        proposed = base + self.ki * candidate
+        increment = self.ki * (candidate - self.pid_integral)
+        pushes_outward = ((proposed > self.T_max and increment > 0) or
+                          (proposed < self.T_min and increment < 0))
+        if not self.anti_windup or not pushes_outward:
+            self.pid_integral = candidate
+        self.pid_i = self.ki * self.pid_integral
+        self.T = max(self.T_min, min(self.T_max, base + self.pid_i))
+
         self.pid_prev_error = error
         self.pid_updates += 1
-        
         if self.verbose:
-            print(f"PID: λ={lambda_hat:.3f}, var={self.var_ema:.4f}, "
-                  f"T={self.T:.3f} (dT_pid={dT_pid:.4f}, dT_var={dT_var:.4f})")
-    
+            print(f"PID: hit rate={self._branch_summary()}, target={self.branch_target:.3f}, "
+                  f"T={self.T:.3f}, variance correction={self.pid_variance:.4f}")
+
     def update_temporal_derivatives(self):
         """Update dS/dt and dK/dt with EMA smoothing."""
         current_K = K(self.O)
@@ -683,7 +633,7 @@ class ChaosBFv3:
         self.prev_S = self.S
         self.prev_K = current_K
     
-    def compute_descriptors(self) -> Dict[str, float]:
+    def compute_descriptors(self) -> Dict[str, Optional[float]]:
         """Read descriptors for the last completed tick without advancing the window."""
         # Complexity of current output
         K_output = K(self.O)
@@ -694,9 +644,9 @@ class ChaosBFv3:
         # Entropy slope (EMA-smoothed)
         entropy_slope = self.dS_dt_ema
         
-        # Lambda deviation
-        lambda_hat = self.branching_factor()
-        lambda_dev = abs(lambda_hat - 1.0)
+        # No deviation can be computed before the first trial.
+        rate = self.branching_factor()
+        lambda_dev = abs(rate - self.branch_target) if rate is not None else None
         
         # Volatility
         volatility = self.lambda_volatility_estimate()
@@ -709,9 +659,9 @@ class ChaosBFv3:
             'K_output': K_output
         }
     
-    def step(self):
-        """Execute one instruction."""
-        if not self.code:
+    def step(self) -> bool:
+        """Finish one instruction, or return False without changing a halted VM."""
+        if self.E <= 0 or not self.code:
             return False
         
         self.ip = self.ip % len(self.code)
@@ -724,10 +674,6 @@ class ChaosBFv3:
         
         # Apply energy cost
         self.E += self.deltaE(op, depth)
-        
-        # Landauer cost for writes
-        if op in '+-,':
-            old_val = self.M[self.p]
         
         # Execute operation
         if op == '>':
@@ -793,8 +739,7 @@ class ChaosBFv3:
                 self.mutate_one()
                 
         elif op == '*':
-            if self.free_energy() > self.theta:
-                self.replicate()
+            self.replicate()
                 
         elif op == '@':
             self.crossover()
@@ -818,20 +763,20 @@ class ChaosBFv3:
                 
         elif op == '{':
             p_branch = min(0.9, 0.3 + 0.4 * self.T)
-            if self.rng.random() < p_branch:
+            hit = int(self.rng.random() < p_branch)
+            if hit:
                 self.M[self.p] ^= 1
-                self.branch_children.append(1)
-            else:
-                self.branch_children.append(0)
-            self.branch_parents.append(1)
+            self.branch_children.append(hit)
+            self.branch_trials += 1
+            self.branch_hits += hit
             
         elif op == '}':
             pass
             
         elif op == '#' and not self.quiet:
             F = self.free_energy()
-            lam = self.branching_factor()
-            print(f"E={self.E:.1f} T={self.T:.2f} S={self.S:.2f} F={F:.2f} λ~{lam:.2f}")
+            print(f"E={self.E:.1f} T={self.T:.2f} S={self.S:.2f} F={F:.2f} "
+                  f"branch hit rate={self._branch_summary()}")
             
         elif op == '%':
             if not self.quiet:
@@ -847,6 +792,8 @@ class ChaosBFv3:
         
         self.ip = self.ip + 1
         self.steps_executed += 1
+        if self.steps_executed % LEARNING_WINDOW == 0:
+            self._start_learning_window(self.steps_executed)
         
         # PID controller update
         if self.use_pid and self.steps_executed % self.pid_interval == 0:
@@ -875,11 +822,11 @@ class ChaosBFv3:
             print(f"  Metropolis: {'enabled' if self.use_metropolis else 'disabled'}")
             print()
         
-        while self.E > 0 and steps > 0:
+        for _ in range(steps):
             if halt_at_end and self.ip >= len(self.code):
                 break
-            self.step()
-            steps -= 1
+            if not self.step():
+                break
         
         if not self.quiet:
             print("\n=== HALT ===")
@@ -893,20 +840,22 @@ class ChaosBFv3:
         """Print final statistics."""
         print(f"Final state:")
         print(f"  Seed: {self.seed}")
+        print(f"  Cost policy: {self.cost_policy}")
         print(f"  Energy: {self.E:.2f}")
+        print(f"  Learning credit: {self.learning_credit_total:.2f}")
         print(f"  Temperature: {self.T:.2f}")
         print(f"  Entropy: {self.S:.2f}")
         print(f"  Free Energy: {self.free_energy():.2f}")
-        print(f"  Branching Factor: {self.branching_factor():.2f}")
-        print(f"  Lambda Volatility: {self.lambda_volatility_estimate():.4f}")
+        print(f"  Branch hit rate: {self._branch_summary()}")
+        print(f"  Branch rate volatility: {self.lambda_volatility_estimate():.4f}")
         print(f"  Steps: {self.steps_executed}")
-        print(f"  Mutations: {self.mutations} (wild: {self.mutations_wild})")
+        print(f"  Mutations: {self.mutations}")
         print(f"  Replications: {self.replications}")
         print(f"  Crossovers: {self.crossovers}")
         print(f"  Learns: {self.learns}")
         print(f"  PID Updates: {self.pid_updates}")
-        if self.use_metropolis:
-            print(f"  Metropolis: {self.metropolis_accepts} accepts, {self.metropolis_rejects} rejects")
+        print(f"  Mutation decisions: {self.metropolis_accepts} accepts, {self.metropolis_rejects} rejects")
+        print(f"  Mutation radius: {self.mutation_radius:.4f} ({self.mutation_radius_updates} updates)")
         print(f"  Genome Bank Size: {len(self.G)}")
         print(f"  Elite Count: {len(self.elite)}")
         print(f"  Output Complexity: {K(self.O):.2f}")
@@ -916,14 +865,25 @@ class ChaosBFv3:
     def get_stats(self) -> dict:
         """Return current statistics."""
         descriptors = self.compute_descriptors()
+        rate = self.branching_factor()
         
         return {
             'seed': self.seed,
+            'cost_policy': self.cost_policy,
             'energy': self.E,
+            'learning_credit_total': self.learning_credit_total,
+            'learning_window_start': self.learning_window_start,
+            'learning_budget': self.learning_budget,
+            'learning_energy_gained': self.learning_energy_gained,
             'temperature': self.T,
             'entropy': self.S,
             'free_energy': self.free_energy(),
-            'branching_factor': self.branching_factor(),
+            'branching_factor': rate,
+            'branch_rate': rate,
+            'branch_count': len(self.branch_children),
+            'branch_trials': self.branch_trials,
+            'branch_hits': self.branch_hits,
+            'branch_target': self.branch_target,
             'lambda_volatility': descriptors['volatility'],
             'steps': self.steps_executed,
             'mutations': self.mutations,
@@ -932,6 +892,11 @@ class ChaosBFv3:
             'crossovers': self.crossovers,
             'learns': self.learns,
             'pid_updates': self.pid_updates,
+            'use_metropolis': self.use_metropolis,
+            'metropolis_acceptance_rate': self.metropolis_acceptance_rate,
+            'mutation_radius': self.mutation_radius,
+            'mutation_radius_updates': self.mutation_radius_updates,
+            'last_mutation_size': self.last_mutation_size,
             'metropolis_accepts': self.metropolis_accepts,
             'metropolis_rejects': self.metropolis_rejects,
             'genome_bank_size': len(self.G),
@@ -943,6 +908,8 @@ class ChaosBFv3:
             'pid_p': self.pid_p,
             'pid_i': self.pid_i,
             'pid_d': self.pid_d,
+            'pid_integral': self.pid_integral,
+            'pid_variance': self.pid_variance,
             'var_ema': self.var_ema,
             **descriptors
         }
@@ -968,6 +935,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('code', help='Program code')
     parser.add_argument('--energy', type=float, default=200.0)
+    parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES),
+                        default=COST_POLICY, help='2 charges decrement and restore (default), 1 uses legacy base rewards')
     parser.add_argument('--temp', type=float, default=0.5)
     parser.add_argument('--steps', type=int, default=20000)
     parser.add_argument('--seed', type=int)
@@ -984,6 +953,7 @@ def main():
     cbf = ChaosBFv3(
         args.code,
         E=args.energy,
+        cost_policy=args.cost_policy,
         T=args.temp,
         seed=args.seed,
         use_pid=not args.no_pid,

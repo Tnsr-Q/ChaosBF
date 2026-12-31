@@ -1,0 +1,23 @@
+name: Python v3 VM
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  vm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Check the VM and measured fixtures
+        working-directory: chaosbf/tests
+        run: |
+          python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures
+          python validation_suite.py --verbose
+          python pid_trace.py | diff -u ../docs/pid_trace.csv -

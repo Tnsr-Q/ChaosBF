@@ -258,7 +258,8 @@ class ZoomGridMAPElites:
         
         # 6D descriptors (normalized to ~[-3, 3] range)
         descriptors = np.array([
-            (stats['branching_factor'] - 1.0) / 0.3,  # λ-dev normalized
+            # Missing trials get a distinct coordinate outside the measured range.
+            (stats['branch_rate'] - stats['branch_target']) / 0.3 if stats['branch_count'] else -2.5,
             stats['info_per_energy'] * 2 - 1,  # Normalized to [-1, 1]
             stats['entropy_slope'] * 2,  # Scaled
             stats['volatility'] * 10,  # Scaled

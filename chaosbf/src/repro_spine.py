@@ -10,7 +10,7 @@ Publication-hard reproducibility:
 """
 
 import sys
-from chaosbf_v3 import ChaosBFv3
+from chaosbf_v3 import ChaosBFv3, LEGACY_COST_POLICY
 import numpy as np
 import hashlib
 import json
@@ -39,6 +39,7 @@ class RunManifest:
     ae_hash: Optional[str] = None
     python_version: str = ""
     numpy_version: str = ""
+    cost_policy: int = LEGACY_COST_POLICY  # Older manifests predate policy 2.
     
     def to_dict(self) -> Dict:
         """Convert to dictionary."""
@@ -154,14 +155,15 @@ class ReproSpine:
             run_id=self.run_id,
             timestamp=datetime.now().isoformat(),
             code_hash=code_hash,
-            genome=cbf.code,
+            genome="".join(cbf.code),
+            cost_policy=cbf.cost_policy,
             seed=cbf.seed,
             E0=cbf.E,
             T0=cbf.T,
-            pid_kp=cbf.pid_kp,
-            pid_ki=cbf.pid_ki,
-            pid_kd=cbf.pid_kd,
-            variance_gamma=getattr(cbf, 'variance_shaping_gamma', 0.3),
+            pid_kp=cbf.kp,
+            pid_ki=cbf.ki,
+            pid_kd=cbf.kd,
+            variance_gamma=cbf.gamma,
             ae_hash=ae_hash,
             python_version=sys.version.split()[0],
             numpy_version=np.__version__
