@@ -1,0 +1,36 @@
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from chaosbf_v3 import ChaosBFv3
+from trajectory import TrajectoryWriter
+
+
+class TrajectoryTests(unittest.TestCase):
+    def test_recording_neutrality(self):
+        for seed in (0, 42):
+            options = dict(seed=seed, verbose=False)
+            baseline = ChaosBFv3("+.%?{}", **options)
+            baseline.run(steps=23)
+            for stride in (1, 10):
+                with self.subTest(seed=seed, stride=stride):
+                    vm = ChaosBFv3("+.%?{}", **options)
+                    stream = io.StringIO()
+                    vm.run(steps=23, observe_tick=TrajectoryWriter(stream, 'run', 0), stride=stride)
+                    rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+                    self.assertEqual([row['tick'] for row in rows], sorted(set(range(0, 24, stride)) | {23}))
+                    self.assertEqual(rows[-1]['halt_reason'], 'step_cap')
+                    self.assertIsNone(rows[0]['stats']['branch_rate'])
+                    self.assertEqual(vm.snapshot(), baseline.snapshot())
+                    self.assertEqual(vm.rng.getstate(), baseline.rng.getstate())
+
+    def test_buffer_clear_and_early_halt(self):
+        stream = io.StringIO()
+        vm = ChaosBFv3(".%", seed=42, verbose=False)
+        vm.run(steps=20, halt_at_end=True, observe_tick=TrajectoryWriter(stream, 'clear', 1))
+        terminal = json.loads(stream.getvalue().splitlines()[-1])
+        self.assertEqual((terminal['tick'], terminal['halt_reason']), (2, 'end_of_program'))
+        self.assertEqual((terminal['output'], terminal['bytes_emitted']), ('', 1))

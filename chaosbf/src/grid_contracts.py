@@ -36,13 +36,13 @@ def champion_order(record: Elite) -> tuple[float, int]:
 
 def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
                     use_metropolis=False, use_controller=True, observe_vm=None, observe_mutation=None,
-                    cost_policy=COST_POLICY):
+                    cost_policy=COST_POLICY, observe_tick=None, trajectory_stride=10):
     vm = ChaosBFv3(
         genome, E=energy, T=temperature, seed=seed, use_pid=use_controller,
         use_variance_shaping=use_controller, grammar_aware=True, verbose=False,
         cost_policy=cost_policy, use_metropolis=use_metropolis, observe_mutation=observe_mutation,
     )
-    vm.run(steps=steps)
+    vm.run(steps=steps, observe_tick=observe_tick, stride=trajectory_stride)
     stats = vm.get_stats()
     fitness = stats['info_per_energy']
     axes = [

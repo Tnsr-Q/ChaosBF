@@ -13,6 +13,9 @@ class Stream(IntEnum):
     DIAGNOSTICS = 2
     TUNING = 3
     ROUTING = 4
+    PAIR_GENERATION = 5
+    SHUFFLING = 6
+    BOOTSTRAP = 7
 
     def generator(self, seed: Optional[int]) -> np.random.Generator:
         child = np.random.SeedSequence(seed, spawn_key=(self.value,))

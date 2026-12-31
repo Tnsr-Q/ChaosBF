@@ -203,6 +203,7 @@ class ChaosBFv3:
         
         # Output buffer
         self.O = ""
+        self.bytes_emitted = 0
         
         # Thermodynamic state
         if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
@@ -689,6 +690,7 @@ class ChaosBFv3:
             
         elif op == '.':
             self.O += chr(self.M[self.p])
+            self.bytes_emitted += 1
             
         elif op == ',':
             new_val = 0
@@ -805,7 +807,7 @@ class ChaosBFv3:
         
         return True
     
-    def run(self, steps: int = 20000, halt_at_end: bool = False):
+    def run(self, steps: int = 20000, halt_at_end: bool = False, *, observe_tick=None, stride: int = 10):
         """Run the interpreter."""
         if self.verbose:
             print(f"Starting ChaosBF v3.0")
@@ -816,12 +818,15 @@ class ChaosBFv3:
             print(f"  Metropolis: {'enabled' if self.use_metropolis else 'disabled'}")
             print()
         
-        for _ in range(steps):
-            if halt_at_end and self.ip >= len(self.code):
-                break
-            if not self.step():
-                break
-        
+        if observe_tick is None:
+            for _ in range(steps):
+                if halt_at_end and self.ip >= len(self.code):
+                    break
+                if not self.step():
+                    break
+        else:
+            self._run_observed(steps, halt_at_end, observe_tick, stride)
+
         if not self.quiet:
             print("\n=== HALT ===")
             self.print_stats()
@@ -830,6 +835,27 @@ class ChaosBFv3:
         
         return self.O
     
+    def _run_observed(self, steps, halt_at_end, observe_tick, stride):
+        if type(stride) is not int or stride < 1:
+            raise ValueError("stride must be a positive integer")
+        completed = 0
+        while True:
+            if self.E <= 0:
+                reason = "energy_exhausted"
+            elif not self.code:
+                reason = "empty_genome"
+            elif halt_at_end and self.ip >= len(self.code):
+                reason = "end_of_program"
+            elif completed >= steps:
+                reason = "step_cap"
+            else:
+                reason = None
+            if completed % stride == 0 or reason:
+                observe_tick(self, reason)
+            if reason or not self.step():
+                break
+            completed += 1
+
     def print_stats(self):
         """Print final statistics."""
         print(f"Final state:")
