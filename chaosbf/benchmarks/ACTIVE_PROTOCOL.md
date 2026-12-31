@@ -13,8 +13,7 @@ family, compare both depths with controller on and off under both 300
 offspring and 18,000 actual VM-tick budgets.
 
 The long mutation-rich cohort uses energy 10,000 and a 2,000-tick horizon, with
-30 offspring or 60,000 actual VM ticks. Its repeated question-mark sites admit
-VM substitutions. Structural braces are conserved by search mutation, so
+30 offspring or 60,000 actual VM ticks. Its repeated replication instructions drive gated VM proposal bursts. Structural braces are conserved by search mutation, so
 minimal founders provide an inactive branch and PID control. These families
 differ in length and initial occupancy; comparisons are paired by seed within
 a family and budget, not across families. The default emitter curriculum is
