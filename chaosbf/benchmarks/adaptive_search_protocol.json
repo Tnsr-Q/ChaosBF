@@ -1,0 +1,29 @@
+{
+  "protocol_version": 1,
+  "fitness_version": 1,
+  "feature_version": 1,
+  "cost_policy": 2,
+  "axes": ["branch_target_error", "info_per_energy", "entropy_slope", "volatility"],
+  "axis_bounds": [-3.0, 3.0],
+  "initial_bins": 4,
+  "depths": {"fixed": 0, "adaptive": 4},
+  "occupancy_threshold": 2,
+  "improvement_delta": 0.01,
+  "founders": ["+.", "+.>.", ".+.++", "+++."],
+  "initial_energy": 200.0,
+  "initial_temperature": 0.5,
+  "steps_per_eval": 60,
+  "offspring_budget": 300,
+  "vm_tick_budget": 18000,
+  "exploratory_seeds": [0, 1, 2, 3, 42],
+  "held_out_seeds": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111],
+  "exploratory_policy": {"controller": true, "metropolis": false, "emitter": "curriculum"},
+  "held_out_policies": {
+    "baseline": {"controller": true, "metropolis": true, "emitter": "curriculum"},
+    "controller_off": {"controller": false, "metropolis": true, "emitter": "curriculum"},
+    "gate_off": {"controller": true, "metropolis": false, "emitter": "curriculum"},
+    "frozen_emitters": {"controller": true, "metropolis": true, "emitter": "early_mix"},
+    "random_only": {"controller": true, "metropolis": true, "emitter": "random"}
+  },
+  "bootstrap": {"seed": 25001, "draws": 10000, "confidence": 0.95}
+}

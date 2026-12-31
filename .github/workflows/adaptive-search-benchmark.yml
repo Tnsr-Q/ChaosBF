@@ -1,0 +1,38 @@
+name: Adaptive search benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'chaosbf/benchmarks/**'
+      - 'chaosbf/src/**'
+      - 'chaosbf/tests/test_adaptive_benchmark.py'
+      - '.github/workflows/adaptive-search-benchmark.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt numpy==2.3.5
+      - name: Verify matched budgets and the paired analysis
+        run: python3 -m unittest discover -s chaosbf/tests -p test_adaptive_benchmark.py
+      - name: Run the preregistered benchmark
+        run: python3 chaosbf/benchmarks/adaptive_search.py --output "$RUNNER_TEMP/adaptive-benchmark"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adaptive-search-benchmark
+          path: ${{ runner.temp }}/adaptive-benchmark/
+          if-no-files-found: error
