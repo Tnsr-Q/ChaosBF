@@ -68,7 +68,7 @@ class LineageRecording(unittest.TestCase):
         html = build_html(recording)
         embedded = html.split('id="embedded" type="application/json">', 1)[1].split("</script>", 1)[0]
         self.assertNotIn("<", embedded)
-        self.assertEqual(canonical_json(json.loads(embedded)), canonical_json(recording))
+        self.assertEqual(json.loads(embedded), canonical_json(recording))
         self.assertNotIn("/* RECORDING */", html)
 
 

@@ -8,7 +8,7 @@ const number = new Intl.NumberFormat("en-US");
 const palette = ["#76e0ca", "#f4bc79", "#a5b1ff", "#f397ba", "#a9d984", "#84d4ff"];
 const tapePageSize = 32;
 
-let recording, events, observations, finalIds, finalCells, families, positions, bestThrough;
+let recording, recordingText, events, observations, finalIds, finalCells, families, positions, bestThrough;
 let shown, selected, tapePage, visible, view = "lineage", playing = false;
 let frame, playback, scale = 1, panX = 0, panY = 0, points = [], framePending = false;
 
@@ -103,9 +103,10 @@ function familyColor(id) {
   return palette[id % palette.length];
 }
 
-function install(data) {
+function install(raw) {
   pause();
-  recording = parseRecording(data);
+  recording = parseRecording(JSON.parse(raw));
+  recordingText = raw;
   events = recording.archive.evaluations;
   observations = recording.observations;
   families = events.filter((event) => event.parent_id === null);
@@ -514,7 +515,7 @@ byId("open").onchange = async (event) => {
   if (!file) return;
   try {
     requireData(file.size < 40 * 1024 * 1024, "Choose a recording smaller than 40 MiB.");
-    install(JSON.parse(await file.text()));
+    install(await file.text());
     notice(`Opened ${file.name}`);
   } catch (error) {
     notice(`Could not open recording. ${error.message}`);
@@ -523,7 +524,7 @@ byId("open").onchange = async (event) => {
   }
 };
 byId("download").onclick = () => {
-  const blob = new Blob([JSON.stringify(recording) + "\n"], {type: "application/json"});
+  const blob = new Blob([recordingText], {type: "application/json"});
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

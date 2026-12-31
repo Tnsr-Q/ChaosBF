@@ -13,7 +13,7 @@ python3 chaosbf/src/lineage_observatory.py build results/reference.json --output
 
 Open `results/observatory.html` as a local file in a browser. It embeds the whole
 recording and needs no server, network connection or external assets.
-**Download JSON** exports the loaded recording. **Open recording** accepts that
+**Download JSON** preserves the original recording bytes. **Open recording** accepts that
 JSON or another run. Try recording a smaller population to see how the same page
 adapts.
 

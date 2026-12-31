@@ -140,7 +140,7 @@ def check_browser(playwright, engine, html, reference, secondary, output):
         activate("download")
     downloaded = output / f"{engine}-download.json"
     result.value.save_as(downloaded)
-    assert json.loads(downloaded.read_text(encoding="utf-8")) == recording
+    assert downloaded.read_bytes() == reference.read_bytes()
 
     page.locator("#open").set_input_files(secondary)
     expect(page.locator("#total")).to_have_text(f"{len(alternate['observations']):,}")

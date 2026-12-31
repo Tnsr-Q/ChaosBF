@@ -225,7 +225,7 @@ def build_html(recording):
     validate_recording(recording)
     html = (TEMPLATE / "index.html").read_text(encoding="utf-8")
     # JSON script data is inert, but literal markup could still close its tag.
-    payload = canonical_json(recording).replace("<", "\\u003c")
+    payload = json.dumps(canonical_json(recording)).replace("<", "\\u003c")
     for token, content in (("/* STYLES */", (TEMPLATE / "style.css").read_text(encoding="utf-8")),
                            ("/* SCRIPT */", (TEMPLATE / "app.js").read_text(encoding="utf-8")),
                            ("/* RECORDING */", payload)):
