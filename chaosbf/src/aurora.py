@@ -9,7 +9,7 @@ descriptors cannot see.
 Reference: "AURORA: Autonomous Robotic Unsupervised Reinforcement Learning via Autoencoders"
 """
 
-from chaosbf_v3 import ChaosBFv3
+from chaosbf_v3 import COST_POLICY, ChaosBFv3, _COST_POLICIES
 from copy import copy, deepcopy
 import numpy as np
 from typing import List, Tuple, Dict, Optional
@@ -280,7 +280,8 @@ class AURORADescriptors:
         E: float = 200.0,
         T: float = 0.5,
         steps: int = 2000,
-        verbose: bool = True
+        verbose: bool = True,
+        cost_policy: int = COST_POLICY
     ) -> np.ndarray:
         """Collect training data by running genomes."""
         if verbose:
@@ -301,6 +302,7 @@ class AURORADescriptors:
                 seed=self.seed + i if self.seed is not None else None,
                 use_pid=True,
                 use_variance_shaping=True,
+                cost_policy=cost_policy,
                 verbose=False
             )
             
@@ -324,7 +326,8 @@ class AURORADescriptors:
         epochs: int = 100,
         batch_size: int = 32,
         verbose: bool = True,
-        use_contrastive: bool = False
+        use_contrastive: bool = False,
+        cost_policy: int = COST_POLICY
     ):
         """Train the autoencoder on genome data."""
         if use_contrastive:
@@ -332,7 +335,7 @@ class AURORADescriptors:
         if epochs < 1 or batch_size < 1 or not genomes:
             raise ValueError("Training requires genomes, positive epochs and a positive batch size.")
         # Collect training data
-        X = self.collect_training_data(genomes, E, T, steps, verbose)
+        X = self.collect_training_data(genomes, E, T, steps, verbose, cost_policy)
         
         # Train autoencoder
         if verbose:
@@ -569,6 +572,7 @@ def main():
     parser.add_argument('--genome-file', help='File with one genome per line')
     parser.add_argument('--epochs', type=int, default=100, help='Training epochs')
     parser.add_argument('--steps', type=int, default=2000, help='Steps per evaluation')
+    parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES), default=COST_POLICY)
     parser.add_argument('--seed', type=int, default=42, help='Random seed')
     parser.add_argument('--output', default='aurora_model.npz',
                        help='Output model file')
@@ -611,6 +615,7 @@ def main():
         genomes=genomes,
         steps=args.steps,
         epochs=args.epochs,
+        cost_policy=args.cost_policy,
         verbose=True
     )
     

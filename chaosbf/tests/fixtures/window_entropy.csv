@@ -1,0 +1,5 @@
+policy,step,op,base_cost,delta_entropy,adjustment,learning,residual,energy
+3,1,+,-2,1,0.5,0,0,198.5
+3,2,",",-1,-1,-1,0,0,196.5
+2,1,+,-2,,0,0,0,198
+2,2,",",-1,,-0.5,0,0,196.5

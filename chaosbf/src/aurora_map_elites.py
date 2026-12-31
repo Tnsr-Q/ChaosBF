@@ -7,7 +7,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from aurora import AURORADescriptors
-from chaosbf_v3 import MUTATION_CHOICES
+from chaosbf_v3 import COST_POLICY, MUTATION_CHOICES, _COST_POLICIES
 from grid_archive import ARCHIVE_VERSION, write_archive
 from grid_contracts import (
     LATENT_AXES, MANUAL_AXES, DescriptorWhitener, Elite, champion_order,
@@ -18,9 +18,12 @@ from rng_streams import Stream
 
 class AURORAMAPElites:
     def __init__(self, aurora_model_path=None, bins_per_dim=16, steps_per_eval=2000,
-                 seed=None, use_whitening=True, use_adaptive_emitters=True):
+                 seed=None, use_whitening=True, use_adaptive_emitters=True, cost_policy=COST_POLICY):
         if bins_per_dim < 1 or steps_per_eval < 1:
             raise ValueError("Grid bins and evaluation steps must be positive.")
+        if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
+            raise ValueError("Unknown cost policy.")
+        self.cost_policy = cost_policy
         self.bins_per_dim = bins_per_dim
         self.steps_per_eval = steps_per_eval
         self.seed = seed if seed is not None else np.random.SeedSequence().entropy
@@ -43,7 +46,8 @@ class AURORAMAPElites:
         self.mutation_radius = 0.1
 
     def _evaluate(self, genome, E, T):
-        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model)
+        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model,
+                               cost_policy=self.cost_policy)
 
     def evaluate(self, genome, E=200.0, T=0.5):
         """Measure a genome without inserting it into the grid."""
@@ -121,7 +125,7 @@ class AURORAMAPElites:
         write_archive(filepath, {
             'schema_version': ARCHIVE_VERSION,
             'runner': 'fixed_grid',
-            'contract': evaluation_contract(self._model),
+            'contract': evaluation_contract(self._model, cost_policy=self.cost_policy),
             'config': {
                 'axes': list(self.axes), 'axis_bounds': [-3.0, 3.0],
                 'bins_per_dim': self.bins_per_dim, 'seed': self.seed,
@@ -149,12 +153,13 @@ def main():
     parser.add_argument('--aurora-model', help='Trained, versioned .npz AURORA model for 6D')
     parser.add_argument('--iterations', type=int, default=500)
     parser.add_argument('--bins', type=int, default=16)
+    parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES), default=COST_POLICY)
     parser.add_argument('--steps', type=int, default=2000)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', default='aurora_map_elites', help='Output prefix')
     args = parser.parse_args()
     try:
-        search = AURORAMAPElites(args.aurora_model, args.bins, args.steps, args.seed)
+        search = AURORAMAPElites(args.aurora_model, args.bins, args.steps, args.seed, cost_policy=args.cost_policy)
         search.run(['++[>+<-].:{;}{?}^*=@=.#%', ':+[>+<-];.#', '{?}{?}{?}^=v=.#', '*=@=:{;}#%'],
                    iterations=args.iterations)
         search.export_grid(f'{args.output}_grid.json')
