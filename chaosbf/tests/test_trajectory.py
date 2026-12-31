@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from chaosbf_v3 import ChaosBFv3
 from trajectory import TrajectoryWriter
+from trajectory_fixture import write_fixture
 
 
 class TrajectoryTests(unittest.TestCase):
@@ -34,3 +35,9 @@ class TrajectoryTests(unittest.TestCase):
         terminal = json.loads(stream.getvalue().splitlines()[-1])
         self.assertEqual((terminal['tick'], terminal['halt_reason']), (2, 'end_of_program'))
         self.assertEqual((terminal['output'], terminal['bytes_emitted']), ('', 1))
+
+    def test_checked_fixture(self):
+        stream = io.StringIO()
+        write_fixture(stream)
+        fixture = Path(__file__).parent / 'fixtures' / 'trajectory-v1.jsonl'
+        self.assertEqual(stream.getvalue(), fixture.read_text())
