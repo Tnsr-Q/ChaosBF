@@ -3,10 +3,14 @@
 from copy import deepcopy
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from grid_archive import validate_archive
+from grid_archive import validate_archive, read_archive
+from aurora import AURORADescriptors
+from aurora_map_elites import AURORAMAPElites
+from zoom_grid_map_elites import ZoomGridMAPElites
 from lineage_observatory import RunConfig, record_run
 
 
@@ -42,6 +46,42 @@ class StrictArchive(unittest.TestCase):
         archive = deepcopy(self.archive)
         archive["stats"]["offspring_evaluations"] += 1
         with self.assertRaisesRegex(ValueError, "stats.offspring_evaluations"):
+            validate_archive(archive)
+
+    def test_learned_and_manual_archive_round_trips(self):
+        with TemporaryDirectory() as directory:
+            model_path = Path(directory) / "model.npz"
+            model = AURORADescriptors(trace_length=8, seed=0)
+            model.train(["+.", "+.>.", ".+.++", "+++."], steps=60, epochs=1, verbose=False)
+            model.save(model_path)
+            for learned in (False, True):
+                for runner in ("fixed", "zoom"):
+                    if runner == "fixed":
+                        search = AURORAMAPElites(model_path if learned else None,
+                                                 seed=0, steps_per_eval=60)
+                    else:
+                        search = ZoomGridMAPElites(n_dims=6 if learned else 4,
+                                                   model_path=str(model_path) if learned else None,
+                                                   seed=0, steps_per_eval=60)
+                    search.run(["+.", "+.>.", ".+.++", "+++."], iterations=4, verbose=False)
+                    archive_path = Path(directory) / "archive.json"
+                    search.export_grid(archive_path)
+                    archive = read_archive(archive_path, expected_model=model.reference() if learned else None)
+                    self.assertEqual(len(archive.data["evaluations"]), 8)
+                    if learned:
+                        wrong = dict(model.reference())
+                        wrong["sha256"] = "0" * 64
+                        with self.assertRaisesRegex(ValueError, "does not match"):
+                            read_archive(archive_path, expected_model=wrong)
+
+    def test_budget_metadata_reconciles_partial_terminal_run(self):
+        search = ZoomGridMAPElites(seed=0, steps_per_eval=60)
+        search.run(["+."], vm_tick_budget=121, verbose=False)
+        archive = search.archive_data()
+        validate_archive(archive)
+        self.assertEqual(archive["evaluations"][-1]["vm_ticks"], 1)
+        archive["config"]["run_budgets"][0]["tick_budget"] = 120
+        with self.assertRaisesRegex(ValueError, r"config.run_budgets\[0\].tick_budget"):
             validate_archive(archive)
 
 

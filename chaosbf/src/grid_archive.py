@@ -152,6 +152,33 @@ def validate_archive(data):
     if integer(field(stats, "vm_ticks", "stats"), "stats.vm_ticks") != sum(r["vm_ticks"] for r in records):
         fail("stats.vm_ticks", "does not equal recorded VM ticks")
 
+    budgets = config.get("run_budgets")
+    if budgets is not None:
+        if not isinstance(budgets, list):
+            fail("config.run_budgets", "expected a list")
+        previous_end = 0
+        for index, budget in enumerate(budgets):
+            path = f"config.run_budgets[{index}]"
+            start = integer(field(budget, "start_evaluation", path), path + ".start_evaluation")
+            end = integer(field(budget, "end_evaluation", path), path + ".end_evaluation")
+            start_ticks = integer(field(budget, "start_ticks", path), path + ".start_ticks")
+            end_ticks = integer(field(budget, "end_ticks", path), path + ".end_ticks")
+            tick_budget = field(budget, "tick_budget", path)
+            if not previous_end <= start <= end <= len(records):
+                fail(path, "inconsistent run boundaries")
+            if start_ticks != sum(record["vm_ticks"] for record in records[:start]):
+                fail(path + ".start_ticks", "does not match preceding evaluations")
+            elapsed = sum(record["vm_ticks"] for record in records[start:end])
+            if end_ticks - start_ticks != elapsed:
+                fail(path + ".end_ticks", "does not match run evaluations")
+            if tick_budget is not None:
+                integer(tick_budget, path + ".tick_budget", 1)
+                if elapsed != tick_budget or end == start:
+                    fail(path + ".tick_budget", "does not match spent ticks")
+                final = records[end - 1]["vm_ticks"]
+                if final > min(steps, tick_budget - (elapsed - final)):
+                    fail(path + ".tick_budget", "final evaluation exceeds remaining ticks")
+            previous_end = end
     cells, membership = set(), Counter()
     for index, leaf in enumerate(leaves):
         path = f"leaves[{index}]"
@@ -167,6 +194,26 @@ def validate_archive(data):
                     fail(path + ".cell_id", "coordinate is outside the grid")
             cell.append(tuple(coordinate))
         cell = tuple(cell)
+        if runner == "zoom_grid":
+            import numpy as np
+            edges = np.linspace(-3.0, 3.0, bins + 1)
+            lower = [float(edges[c]) for c in cell[0]]
+            upper = [float(edges[c + 1]) for c in cell[0]]
+            for bits in cell[1:]:
+                midpoint = [(l + h) / 2 for l, h in zip(lower, upper)]
+                lower = [m if bit else l for l, m, bit in zip(lower, midpoint, bits)]
+                upper = [h if bit else m for h, m, bit in zip(upper, midpoint, bits)]
+            bounds = field(leaf, "bounds", path)
+            if (not isinstance(bounds, list) or len(bounds) != len(axes)
+                    or any(not isinstance(bound, (list, tuple)) or len(bound) != 2 for bound in bounds)):
+                fail(path + ".bounds", "incorrect dimensions")
+            for axis, bound in enumerate(bounds):
+                for side, expected in enumerate((lower[axis], upper[axis])):
+                    actual = finite(bound[side], f"{path}.bounds[{axis}][{side}]")
+                    if actual != expected:
+                        fail(path + ".bounds", "does not match the cell path")
+            if integer(field(leaf, "level", path), path + ".level") != len(cell) - 1:
+                fail(path + ".level", "does not match path depth")
         if cell in cells or any(cell[:n] in cells for n in range(1, len(cell))):
             fail(path + ".cell_id", "duplicate or overlapping cell")
         cells.add(cell)
@@ -188,8 +235,12 @@ def validate_archive(data):
                 coarse = tuple(min(bins - 1, int((x + 3.0) / 6.0 * bins)) for x in point)
             if coarse != cell[0]:
                 fail(path + ".cell_id", f"does not contain evaluations[{rid}]")
-            low = [-3 + c * 6 / bins for c in coarse]
-            high = [-3 + (c + 1) * 6 / bins for c in coarse]
+            if runner == "zoom_grid":
+                low = [float(edges[c]) for c in coarse]
+                high = [float(edges[c + 1]) for c in coarse]
+            else:
+                low = [-3 + c * 6 / bins for c in coarse]
+                high = [-3 + (c + 1) * 6 / bins for c in coarse]
             for bits in cell[1:]:
                 middle = [(l + h) / 2 for l, h in zip(low, high)]
                 actual = tuple(int(x >= m) for x, m in zip(point, middle))
@@ -206,22 +257,22 @@ def validate_archive(data):
         fail("leaves", "overlapping ancestor and descendant cells")
     if runner == "zoom_grid":
         coarse_count = len({cell[0] for cell in cells})
-        if field(stats, "occupied_coarse_bins", "stats") != coarse_count:
+        if integer(field(stats, "occupied_coarse_bins", "stats"), "stats.occupied_coarse_bins") != coarse_count:
             fail("stats.occupied_coarse_bins", "does not match occupied coarse bins")
-        if field(stats, "occupied_adaptive_leaves", "stats") != len(leaves):
+        if integer(field(stats, "occupied_adaptive_leaves", "stats"), "stats.occupied_adaptive_leaves") != len(leaves):
             fail("stats.occupied_adaptive_leaves", "does not match leaf count")
         splits = {cell[:n] for cell in cells for n in range(1, len(cell))}
-        if field(stats, "subdivisions", "stats") != len(splits):
+        if integer(field(stats, "subdivisions", "stats"), "stats.subdivisions") != len(splits):
             fail("stats.subdivisions", "does not match subdivision paths")
         capacity = bins ** len(axes)
-        if field(stats, "logical_coarse_capacity", "stats") != capacity:
+        if integer(field(stats, "logical_coarse_capacity", "stats"), "stats.logical_coarse_capacity") != capacity:
             fail("stats.logical_coarse_capacity", "incorrect coarse capacity")
-        if field(stats, "logical_leaf_capacity", "stats") != capacity + len(splits) * (2 ** len(axes) - 1):
+        if integer(field(stats, "logical_leaf_capacity", "stats"), "stats.logical_leaf_capacity") != capacity + len(splits) * (2 ** len(axes) - 1):
             fail("stats.logical_leaf_capacity", "incorrect leaf capacity")
     else:
-        if field(stats, "grid_size", "stats") != len(leaves):
+        if integer(field(stats, "grid_size", "stats"), "stats.grid_size") != len(leaves):
             fail("stats.grid_size", "does not match cells")
-        if field(stats, "logical_cell_capacity", "stats") != bins ** len(axes):
+        if integer(field(stats, "logical_cell_capacity", "stats"), "stats.logical_cell_capacity") != bins ** len(axes):
             fail("stats.logical_cell_capacity", "incorrect capacity")
 
 
