@@ -35,11 +35,11 @@ def champion_order(record: Elite) -> tuple[float, int]:
 
 
 def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
-                    use_metropolis=False, observe_vm=None):
+                    use_metropolis=False, use_controller=True, observe_vm=None, observe_mutation=None):
     vm = ChaosBFv3(
-        genome, E=energy, T=temperature, seed=seed, use_pid=True,
-        use_variance_shaping=True, grammar_aware=True, verbose=False,
-        cost_policy=COST_POLICY, use_metropolis=use_metropolis,
+        genome, E=energy, T=temperature, seed=seed, use_pid=use_controller,
+        use_variance_shaping=use_controller, grammar_aware=True, verbose=False,
+        cost_policy=COST_POLICY, use_metropolis=use_metropolis, observe_mutation=observe_mutation,
     )
     vm.run(steps=steps)
     stats = vm.get_stats()
@@ -57,13 +57,14 @@ def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
     return fitness, np.array(axes), stats['steps']
 
 
-def evaluation_contract(model, *, use_metropolis=False):
+def evaluation_contract(model, *, use_metropolis=False, use_controller=True):
     return {
         'fitness_version': FITNESS_VERSION,
         'feature_version': GRID_FEATURE_VERSION,
         'cost_policy': COST_POLICY,
         'model': model.reference() if model is not None else None,
-        'vm_options': {'use_pid': True, 'use_variance_shaping': True, 'grammar_aware': True,
+        'vm_options': {'use_pid': use_controller, 'use_variance_shaping': use_controller,
+                       'grammar_aware': True,
                        'use_metropolis': use_metropolis},
     }
 

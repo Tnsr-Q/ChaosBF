@@ -171,6 +171,13 @@ fixed manual coarse bins in 4D. The curriculum uses first visits to those
 regions in each 100-offspring window. A positive offspring budget requires
 a founder or an existing champion.
 
+## Adaptive search benchmark
+
+The [preregistered benchmark](chaosbf/benchmarks/README.md) compares depth 0 and
+depth 4 on common bins under matched offspring and VM-tick budgets. The
+held-out baseline had equal mean coarse occupancy under both budgets. A
+coverage gain from refinement remains unverified.
+
 ## Roadmap
 
 ### Phase 1 — under review

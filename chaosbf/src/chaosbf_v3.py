@@ -180,7 +180,8 @@ class ChaosBFv3:
         anti_windup: bool = True,
         branch_target: float = 0.60,
         integral_limit: float = 10.0,
-        mutation_radius: float = 0.1
+        mutation_radius: float = 0.1,
+        observe_mutation=None,
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
@@ -274,6 +275,7 @@ class ChaosBFv3:
         self.metropolis_target_acceptance = (0.23, 0.30)
         self.mutation_radius = mutation_radius
         self.mutation_radius_updates = 0
+        self.observe_mutation = observe_mutation
         self.last_mutation_size = 0
         self._window_accepts = 0
         self._window_decisions = 0
@@ -442,11 +444,14 @@ class ChaosBFv3:
         else:
             self.metropolis_rejects += 1
 
+        radius_before = self.mutation_radius
         if self.use_metropolis and self.adaptive_mutation:
             self._window_decisions += 1
             self._window_accepts += int(accepted)
             if self._window_decisions == 100:
                 self._tune_mutation_radius()
+        if self.observe_mutation is not None:
+            self.observe_mutation(k, accepted, radius_before != self.mutation_radius)
         return accepted
 
     def crossover_energy_aware(self, mate_code: str):

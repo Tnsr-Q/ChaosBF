@@ -48,20 +48,26 @@ class EmitterCurriculum:
     """
 
     def __init__(self, tau_low: float = 0.01, tau_high: float = 0.05,
-                 rng: Optional[np.random.Generator] = None):
+                 rng: Optional[np.random.Generator] = None, *, policy: str = "curriculum"):
+        if policy not in ("curriculum", "early_mix", "random"):
+            raise ValueError("Unknown emitter policy.")
+        self.policy = policy
         self.tau_low = tau_low
         self.tau_high = tau_high
         self.rng = rng if rng is not None else np.random.default_rng()
 
         self.schedules = {
             'early': {'random': 0.4, 'lineage': 0.4, 'goal_aware': 0.2},
-            'late': {'random': 0.2, 'lineage': 0.5, 'goal_aware': 0.3}
+            'late': {'random': 0.2, 'lineage': 0.5, 'goal_aware': 0.3},
+            'random': {'random': 1.0, 'lineage': 0.0, 'goal_aware': 0.0}
         }
 
-        self.current_schedule = 'early'
+        self.current_schedule = 'random' if policy == 'random' else 'early'
 
     def update(self, discovery_rate: float):
         """Update schedule based on discovery rate."""
+        if self.policy != "curriculum":
+            return
         if discovery_rate < self.tau_low:
             self.current_schedule = 'late'
         elif discovery_rate > self.tau_high:
@@ -103,7 +109,10 @@ class ZoomGridMAPElites:
         model: Optional[AURORADescriptors] = None,
         model_path: Optional[str] = None,
         use_metropolis: bool = False,
+        use_controller: bool = True,
+        emitter_policy: str = "curriculum",
         observe_vm=None,
+        observe_mutation=None,
         observe_admission=None,
     ):
         if n_dims not in (4, 6):
@@ -126,6 +135,9 @@ class ZoomGridMAPElites:
             self._model = model.frozen_snapshot()
 
         self.use_metropolis = use_metropolis
+        self.use_controller = use_controller
+        self.observe_mutation = observe_mutation
+        self._tick_limit = None
         self.observe_vm = observe_vm
         self.observe_admission = observe_admission
         self.n_dims = n_dims
@@ -137,7 +149,7 @@ class ZoomGridMAPElites:
         self.seed = seed if seed is not None else np.random.SeedSequence().entropy
         self.rng = Stream.SELECTION.generator(self.seed)
         self.mutation_rng = Stream.MUTATION.generator(self.seed)
-        self.emitter_curriculum = EmitterCurriculum(rng=self.rng)
+        self.emitter_curriculum = EmitterCurriculum(rng=self.rng, policy=emitter_policy)
 
         self.axis_edges = np.linspace(-3.0, 3.0, initial_bins + 1)
         self.leaves: dict[CellPath, GridNode] = {}
@@ -151,8 +163,16 @@ class ZoomGridMAPElites:
         self._window_discoveries = 0
 
     def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
-        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model,
-                               use_metropolis=self.use_metropolis, observe_vm=self.observe_vm)
+        return evaluate_genome(genome, E, T, self.seed, self.evaluation_step_limit, self._model,
+                               use_metropolis=self.use_metropolis, use_controller=self.use_controller,
+                               observe_vm=self.observe_vm, observe_mutation=self.observe_mutation)
+
+    @property
+    def evaluation_step_limit(self):
+        """Maximum VM ticks for the next evaluation."""
+        if self._tick_limit is None:
+            return self.steps_per_eval
+        return min(self.steps_per_eval, self._tick_limit - self.vm_ticks)
 
     def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> tuple[float, np.ndarray]:
         """Measure a genome without adding an evaluation to the archive."""
@@ -215,6 +235,8 @@ class ZoomGridMAPElites:
     def _insert(self, genome: str, E: float, T: float, parent: Optional[Elite] = None,
                 emitter: str = 'founder', schedule_window: Optional[int] = None) -> bool:
         fitness, descriptors, ticks = self._evaluate(genome, E, T)
+        if self._tick_limit is not None and not 1 <= ticks <= self.evaluation_step_limit:
+            raise ValueError("A tick-budget evaluation must progress within the remaining budget.")
         point = self._index_coordinates(fitness, descriptors)
         coarse = self._coarse_coords(point)
         path, bounds = self._locate(coarse, point)
@@ -270,17 +292,36 @@ class ZoomGridMAPElites:
             champions = self._goal_pool()
         return champions[self.rng.integers(len(champions))]
 
-    def run(self, initial_genomes: list[str], iterations: int = 1000,
-            E: float = 200.0, T: float = 0.5, verbose: bool = True):
-        """Evaluate all founders, then exactly the requested number of offspring."""
-        if iterations < 0:
+    def run(self, initial_genomes: list[str], iterations: Optional[int] = None,
+            E: float = 200.0, T: float = 0.5, verbose: bool = True, *,
+            vm_tick_budget: Optional[int] = None):
+        """Run to an offspring count or an exact VM tick budget including founders."""
+        if vm_tick_budget is not None:
+            if iterations is not None or type(vm_tick_budget) is not int or vm_tick_budget <= 0:
+                raise ValueError("Use a positive tick budget in place of an iteration count.")
+            if vm_tick_budget < len(initial_genomes) * self.steps_per_eval:
+                raise ValueError("A tick budget must cover the full evaluation cap for every founder.")
+            # Each tick-budget evaluation must execute at least one tick.
+            iterations = vm_tick_budget
+        elif iterations is None:
+            iterations = 1000
+        elif iterations < 0:
             raise ValueError("Iterations must be nonnegative.")
+        self._tick_limit = self.vm_ticks + vm_tick_budget if vm_tick_budget is not None else None
+        try:
+            self._run(initial_genomes, iterations, E, T, verbose)
+        finally:
+            self._tick_limit = None
+
+    def _run(self, initial_genomes, iterations, E, T, verbose):
         if iterations and not initial_genomes and not self.leaves:
             raise ValueError("An offspring run requires at least one founder or archived champion.")
         for genome in initial_genomes:
             self.add_to_grid(genome, E, T)
 
         for _ in range(iterations):
+            if self._tick_limit is not None and self.evaluation_step_limit == 0:
+                break
             window = self.offspring_evaluations // SCHEDULE_WINDOW
             emitter = self.emitter_curriculum.get_emitter_type()
             parent = self._select_parent(emitter)
@@ -329,7 +370,8 @@ class ZoomGridMAPElites:
         return {
             'schema_version': ARCHIVE_VERSION,
             'runner': 'zoom_grid',
-            'contract': evaluation_contract(self._model, use_metropolis=self.use_metropolis),
+            'contract': evaluation_contract(self._model, use_metropolis=self.use_metropolis,
+                                            use_controller=self.use_controller),
             'config': {
                 'n_dims': self.n_dims,
                 'axes': list(MANUAL_AXES + (LATENT_AXES if self._model else ())),
@@ -342,6 +384,7 @@ class ZoomGridMAPElites:
                 'seed': self.seed,
                 'goal_region_mode': 'frozen_latent' if self._model else 'manual_coarse_fallback',
                 'schedule_window_size': SCHEDULE_WINDOW,
+                'emitter_policy': self.emitter_curriculum.policy,
             },
             'stats': {
                 'evaluations': self.evaluations,
