@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
+from weakref import ref
 from zlib import error as ZlibError
 
 import numpy as np
@@ -27,14 +28,14 @@ class TrajectoryWriter:
         self.stream = stream
         self.run_id = run_id
         self.evaluation_id = evaluation_id
-        self.vm = None
+        self._vm = None
         self.previous = None
         self.terminal = False
         self.last_tick = -1
 
     def __call__(self, vm, halt_reason):
-        if self.vm is not None and vm is not self.vm:
-            raise ValueError("trajectory cannot mix VM instances")
+        if self._vm is not None and self._vm() is not vm:
+            raise ValueError("trajectory belongs to a different VM")
         tick = vm.steps_executed
         if self.terminal or tick <= self.last_tick or (self.previous is None and tick != 0):
             raise ValueError("trajectory requires ordered ticks beginning at zero")
@@ -44,28 +45,35 @@ class TrajectoryWriter:
             'output': vm.O, 'bytes_emitted': vm.bytes_emitted, 'pointer': vm.p,
             'ip': vm.ip, 'genome': ''.join(vm.code), 'stats': vm.get_stats(),
         }
-        tape = np.frombuffer(bytes(vm.M), dtype=np.uint8)
+        # Keep a byte snapshot. Compare in native code and emit only changed
+        # addresses in ascending order, retaining the v1 JSON representation.
+        tape = bytes(vm.M)
         if self.previous is None:
             if self.start is None:
-                row['initial_tape'] = list(vm.M)
+                row['initial_tape'] = list(tape)
             else:
                 # Grid and collection VMs always start with a blank tape.
-                if tape.any() or vm.p != 0:
+                if tape.count(0) != len(tape) or vm.p != 0:
                     raise ValueError("expected a zero-initialized VM")
-                row['initial_tape'] = {'length': len(vm.M), 'fill': 0}
+                row['initial_tape'] = {'length': len(tape), 'fill': 0}
                 row['family'] = self.start['family']
                 row['step_cap'] = self.start['step_cap']
+        elif len(tape) != len(self.previous):
+            raise ValueError("trajectory tape size changed")
+        elif tape == self.previous:
+            row['tape_changes'] = []
         else:
-            if tape.size != self.previous.size:
-                raise ValueError("trajectory tape length changed")
-            changed = np.flatnonzero(tape != self.previous).tolist()
-            row['tape_changes'] = [[i, vm.M[i]] for i in changed]
+            current = np.frombuffer(tape, dtype=np.uint8)
+            previous = np.frombuffer(self.previous, dtype=np.uint8)
+            changed = np.flatnonzero(current != previous).tolist()
+            row['tape_changes'] = [[i, tape[i]] for i in changed]
         if self.start is not None:
             # Replay uses the initial conditions stored as floats in archive v3.
             for key in ('energy', 'temperature'):
                 row['stats'][key] = float(row['stats'][key])
         self.stream.write(json.dumps(row, allow_nan=False, separators=(',', ':')) + '\n')
-        self.vm = vm
+        if self._vm is None:
+            self._vm = ref(vm)
         self.previous = tape
         self.last_tick = tick
         self.terminal = halt_reason is not None

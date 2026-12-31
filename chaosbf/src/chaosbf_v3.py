@@ -810,7 +810,6 @@ class ChaosBFv3:
     
     def run(self, steps: int = 20000, halt_at_end: bool = False, *, observe_tick=None, stride: int = 10):
         """Run the interpreter."""
-        steps = index(steps)
         if self.verbose:
             print(f"Starting ChaosBF v3.0")
             print(f"  Seed: {self.seed}")
@@ -827,7 +826,8 @@ class ChaosBFv3:
                 if not self.step():
                     break
         else:
-            self._run_observed(steps, halt_at_end, observe_tick, stride)
+            # Match range(steps) before the observer sees any state.
+            self._run_observed(index(steps), halt_at_end, observe_tick, stride)
 
         if not self.quiet:
             print("\n=== HALT ===")
