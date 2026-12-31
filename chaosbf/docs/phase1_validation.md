@@ -42,3 +42,12 @@ temporal training, Lyapunov edge-band claims and browser UI verification are
 outside this suite's release evidence. The
 [historical saved report](../archive/validation/README.md) has its own
 provenance and records the pre-audit results.
+
+## Checkout hygiene
+
+Run `python3 chaosbf/tests/check_tracked_caches.py` to reject Python caches
+in Git's index. The Python workflow also runs both grid entry points from a
+temporary directory and checks tracked files after validation. Ignore rules
+allow locally generated caches while keeping them out of version control.
+The checked-in WASM modules, datasets, and shared test fixtures are intentional
+artifacts used by the separate runtime and regression checks.

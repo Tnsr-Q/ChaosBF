@@ -1,15 +1,32 @@
 const assert = require('node:assert/strict');
-const { mkdirSync } = require('node:fs');
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const path = require('node:path');
 const { chromium, devices } = require('playwright');
 
 const url = process.env.CHAOSBF_URL ?? 'http://127.0.0.1:3000/';
 const evidence = process.env.CHAOSBF_EVIDENCE;
+const wasmPath = path.resolve(__dirname, '../www/chaosbf_wasm.wasm');
+const shippedHash = createHash('sha256').update(readFileSync(wasmPath)).digest('hex');
 if (evidence) mkdirSync(evidence, { recursive: true });
 
 async function check(browser, device, label) {
-  const context = await browser.newContext(device);
+  const context = await browser.newContext({ ...device, serviceWorkers: 'block' });
   const page = await context.newPage();
   const errors = [];
+  const moduleHashes = [];
+  page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(10000);
+  page.on('response', async response => {
+    if (response.url().endsWith('/chaosbf_wasm.wasm') && response.ok()) {
+      try {
+        moduleHashes.push(createHash('sha256').update(await response.body()).digest('hex'));
+      } catch (error) {
+        errors.push(`Could not hash served module: ${error.message}`);
+      }
+    }
+  });
+  page.on('worker', worker => worker.on('close', () => {}));
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
     const RealWorker = window.Worker;
@@ -35,8 +52,10 @@ async function check(browser, device, label) {
   const pending = new Promise(resolve => { unblock = resolve; });
   await page.route('**/chaosbf_wasm.wasm', async route => {
     await pending;
-    await route.continue();
+    if (process.env.CHAOSBF_BLOCK_WASM === '1') await route.abort('failed');
+    else await route.continue();
   });
+  try {
   await page.goto(url);
   await status('Initializing');
   assert.ok(await field('btnStart').isDisabled());
@@ -47,7 +66,15 @@ async function check(browser, device, label) {
     for (let i = 0; i < 10; i++) document.querySelector('#btnReset').click();
   });
   unblock();
+  if (process.env.CHAOSBF_BLOCK_WASM === '1') {
+    await status('Error');
+    throw new Error('INTENTIONAL_FAILURE: missing module reported by worker');
+  }
   await status('Ready');
+  await page.waitForFunction(() => simMessages.some(m => m.type === 'frame'));
+  await page.waitForTimeout(100);
+  assert.ok(moduleHashes.length > 0, 'worker must load the served module');
+  assert.ok(moduleHashes.every(hash => hash === shippedHash), 'served WASM differs from committed binary');
   assert.equal(await step(), 0);
   assert.equal(await field('m_branchRate').textContent(), '—');
   assert.equal(await field('m_acceptance').textContent(), '—');
@@ -134,15 +161,35 @@ async function check(browser, device, label) {
   await status('Ready');
   await page.waitForTimeout(180);
   assert.equal(await step(), 0);
+  const latestGeneration = await page.evaluate(() => simMessages.filter(m => m.type === 'frame').at(-1).generation);
+  await page.waitForTimeout(250);
+  assert.deepEqual(await page.evaluate(generation => {
+    const messages = simMessages;
+    const lastReset = messages.findLastIndex(m => m.type === 'frame' && m.generation === generation);
+    return messages.slice(lastReset + 1).filter(m => m.generation < generation).map(m => m.generation);
+  }, latestGeneration), []);
   await screenshot('reset');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   assert.deepEqual(errors, []);
+  console.log(`SHA-256 ${shippedHash}`);
   console.log(`${label} Chromium ${browser.version()}: all browser checks passed, early seed-zero run halted at tick ${terminal.metrics.step}, paused at tick ${paused}`);
-  await context.close();
+  } catch (error) {
+    if (evidence) {
+      await page.screenshot({ path: `${evidence}/${label}-failure.png`, fullPage: true }).catch(() => {});
+      writeFileSync(`${evidence}/${label}-failure.json`, JSON.stringify({
+        error: String(error), pageErrors: errors, moduleHashes,
+      }, null, 2));
+    }
+    throw error;
+  } finally {
+    unblock();
+    await context.close();
+  }
 }
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN, timeout: 15000 });
+  console.log(`Node ${process.version}; Playwright ${require('playwright/package.json').version}; Chromium ${browser.version()}; committed module SHA-256 ${shippedHash}`);
   try {
     await check(browser, { viewport: { width: 1280, height: 900 } }, 'desktop');
     await check(browser, devices['iPhone 13'], 'iphone-13-emulation');
