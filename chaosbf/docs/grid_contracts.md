@@ -73,7 +73,10 @@ Retrain and export a versioned model when only an unversioned sidecar is availab
 ## Archive v3 and Phase 2
 
 `grid_archive.read_archive(path)` preserves the JSON data and exposes
-`champions()` for inspection. Both runners write the runner type, evaluation
+`champions()` for inspection. Validation checks VM options, policy versions, feature and fitness consistency,
+lineage, tick totals, cell coordinates and membership, champion order, and
+logical capacities. Use the Observatory verifier to independently regenerate
+the VM measurements. Both runners write the runner type, evaluation
 contract, seed, tick budget, index configuration, and model identity. Each
 evaluation includes its initial energy and temperature, ID, parent and family,
 raw descriptors, score, and ticks. Leaves identify their full coordinate paths,

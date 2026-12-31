@@ -55,7 +55,7 @@ class LineageRecording(unittest.TestCase):
 
         recording = deepcopy(self.recording)
         recording["archive"]["stats"]["vm_ticks"] += 1
-        with self.assertRaisesRegex(ValueError, "tick total"):
+        with self.assertRaisesRegex(ValueError, "stats.vm_ticks"):
             validate_recording(recording)
 
         recording = deepcopy(self.recording)
