@@ -32,7 +32,7 @@ class MutationPolicy(unittest.TestCase):
                 self.assertTrue(vm.mutate_one())
                 replay.mutate_one()
                 self.assertEqual(vm.code, replay.code)
-                self.assertEqual(vm.last_mutation_size, size)
+                self.assertEqual(vm.last_mutation_size, size, "proposal radius sets edit count")
                 self.assertEqual(sum(a != b for a, b in zip(before, vm.code)), size)
                 self.assertEqual("".join(op for op in vm.code if op in "[]{}"), "[{}]")
                 self.assertTrue(all(op in OPS for op in vm.code))
@@ -50,7 +50,7 @@ class MutationPolicy(unittest.TestCase):
             vm.rng.choice = Mock(return_value=">")
             vm.rng.random = Mock(return_value=draw)
             initial = (vm.E, vm.T, vm.S, vm.M.copy())
-            self.assertIs(vm.mutate_one(), expected)
+            self.assertIs(vm.mutate_one(), expected, "uphill draw controls atomic acceptance")
             self.assertEqual(vm.code.count(">"), 2 if expected else 0)
             if not expected:
                 self.assertEqual("".join(vm.code), "[::::]")
@@ -62,17 +62,19 @@ class MutationPolicy(unittest.TestCase):
 
     def test_shared_forced_proposals(self):
         fixture = Path(__file__).resolve().parents[2] / "chaosbf_wasm/tests/mutation_decisions.csv"
-        with fixture.open(newline="") as cases:
-            for case in csv.DictReader(cases):
-                with self.subTest(case=case):
-                    accepted = case["accepted"] == "1"
-                    vm = ChaosBFv3("[::::]", T=float(case["temperature"]), seed=42,
-                                   mutation_radius=0.5, use_metropolis=case["gate"] == "1")
-                    vm.rng.sample = Mock(return_value=[1, 2])
-                    vm.rng.choice = Mock(return_value=">")
-                    vm.rng.random = Mock(return_value=float(case["draw"]))
-                    self.assertIs(vm.mutate_one(), accepted)
-                    self.assertEqual("".join(vm.code), "[>>::]" if accepted else "[::::]")
+        with fixture.open(newline="") as source:
+            cases = list(csv.DictReader(source))
+        self.assertEqual(len(cases), 4)
+        for case in cases:
+            with self.subTest(case=case):
+                accepted = case["accepted"] == "1"
+                vm = ChaosBFv3("[::::]", T=float(case["temperature"]), seed=42,
+                               mutation_radius=0.5, use_metropolis=case["gate"] == "1")
+                vm.rng.sample = Mock(return_value=[1, 2])
+                vm.rng.choice = Mock(return_value=">")
+                vm.rng.random = Mock(return_value=float(case["draw"]))
+                self.assertIs(vm.mutate_one(), accepted)
+                self.assertEqual("".join(vm.code), "[>>::]" if accepted else "[::::]")
 
     def test_nonpositive_cost_skips_draw(self):
         for replacement in ("<", ":"):
