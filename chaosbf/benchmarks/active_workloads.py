@@ -83,6 +83,17 @@ def run(output):
             row["raw_run"] = str(Path("runs") / filename)
             write_json(details / filename, detail)
             rows.append(row)
+    audit = [row for row in rows if row["cohort"] == "exploratory" and row["controller_enabled"]]
+    if (len(audit) != 10 or sum(row["branch_trials"] for row in audit) != 15583
+            or sum(row["pid_updates"] for row in audit) != 2862):
+        raise ValueError("Exploratory branch and PID audit did not reproduce.")
+    inactive = [row for row in rows if row["family"] == "minimal"]
+    if any(row["branch_trials"] or row["pid_updates"] for row in inactive):
+        raise ValueError("Minimal founder inactive controller control changed.")
+    long_runs = [row for row in rows if row["horizon"] == "long"]
+    if not any(row["radius_changes"] and any(int(size) > 1 for size in row["vm_proposal_edit_sizes"])
+               for row in long_runs):
+        raise ValueError("Long mutation workload did not activate radius and multi-site edits.")
     bootstrap = {"seed": protocol["bootstrap_seed"], "draws": protocol["bootstrap_draws"], "confidence": 0.95}
     paired, summary = summarize(rows, bootstrap)
     write_csv(output / "per_seed.csv", rows)
