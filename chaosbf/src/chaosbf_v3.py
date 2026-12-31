@@ -10,6 +10,7 @@ import random
 import secrets
 import zlib
 from math import log2, exp, isfinite
+from operator import index
 from typing import List, Optional, Dict, Sequence
 import json
 from dataclasses import dataclass, replace
@@ -809,6 +810,7 @@ class ChaosBFv3:
     
     def run(self, steps: int = 20000, halt_at_end: bool = False, *, observe_tick=None, stride: int = 10):
         """Run the interpreter."""
+        steps = index(steps)
         if self.verbose:
             print(f"Starting ChaosBF v3.0")
             print(f"  Seed: {self.seed}")

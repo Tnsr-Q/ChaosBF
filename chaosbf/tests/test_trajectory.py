@@ -41,3 +41,44 @@ class TrajectoryTests(unittest.TestCase):
         write_fixture(stream)
         fixture = Path(__file__).parent / 'fixtures' / 'trajectory-v1.jsonl'
         self.assertEqual(stream.getvalue(), fixture.read_text())
+
+    def test_writer_binds_one_vm_even_for_identical_seeds(self):
+        stream = io.StringIO()
+        writer = TrajectoryWriter(stream, 'run', 0)
+        first = ChaosBFv3('+', seed=0, tape_size=8)
+        second = ChaosBFv3('+', seed=0, tape_size=8)
+        writer(first, None)
+        second.step()
+        with self.assertRaisesRegex(ValueError, 'VM'):
+            writer(second, 'step_cap')
+        first.step()
+        writer(first, 'step_cap')
+        self.assertEqual(len(stream.getvalue().splitlines()), 2)
+
+    def test_invalid_limits_fail_before_observation(self):
+        for steps in (1.5, float('nan'), float('inf'), -float('inf'), None):
+            for enabled in (False, True):
+                with self.subTest(steps=steps, enabled=enabled):
+                    vm = ChaosBFv3('+', seed=0)
+                    stream = io.StringIO()
+                    writer = TrajectoryWriter(stream, 'run', 0) if enabled else None
+                    with self.assertRaises(TypeError):
+                        vm.run(steps, observe_tick=writer)
+                    self.assertEqual(vm.steps_executed, 0)
+                    self.assertEqual(stream.getvalue(), '')
+
+    def test_sparse_tape_changes_include_edges_and_restored_cells(self):
+        vm = ChaosBFv3('+', seed=0, tape_size=16)
+        stream = io.StringIO()
+        writer = TrajectoryWriter(stream, 'run', 0)
+        writer(vm, None)
+        vm.step()
+        vm.M[-1] = 255
+        vm.M[7] = 14
+        writer(vm, None)
+        vm.step()
+        vm.M[-1] = 0
+        writer(vm, 'step_cap')
+        rows = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual(rows[1]['tape_changes'], [[0, 1], [7, 14], [15, 255]])
+        self.assertEqual(rows[2]['tape_changes'], [[0, 2], [15, 0]])
