@@ -159,6 +159,7 @@ class ZoomGridMAPElites:
         self.offspring_evaluations = 0
         self.vm_ticks = 0
         self.improvements = 0
+        self.run_budgets = []
         self.schedule_updates = []
         self._window_discoveries = 0
 
@@ -308,8 +309,14 @@ class ZoomGridMAPElites:
         elif iterations < 0:
             raise ValueError("Iterations must be nonnegative.")
         self._tick_limit = self.vm_ticks + vm_tick_budget if vm_tick_budget is not None else None
+        start_evaluations, start_ticks = self.evaluations, self.vm_ticks
         try:
             self._run(initial_genomes, iterations, E, T, verbose)
+            self.run_budgets.append({
+                'start_evaluation': start_evaluations, 'end_evaluation': self.evaluations,
+                'start_ticks': start_ticks, 'end_ticks': self.vm_ticks,
+                'tick_budget': vm_tick_budget,
+            })
         finally:
             self._tick_limit = None
 
@@ -385,6 +392,7 @@ class ZoomGridMAPElites:
                 'goal_region_mode': 'frozen_latent' if self._model else 'manual_coarse_fallback',
                 'schedule_window_size': SCHEDULE_WINDOW,
                 'emitter_policy': self.emitter_curriculum.policy,
+                'run_budgets': [budget.copy() for budget in self.run_budgets],
             },
             'stats': {
                 'evaluations': self.evaluations,
@@ -399,7 +407,7 @@ class ZoomGridMAPElites:
                 'n_leaves': len(self.leaves),
                 'n_elites': len(self.leaves),
             },
-            'schedule_updates': self.schedule_updates,
+            'schedule_updates': [update.copy() for update in self.schedule_updates],
             'region_visits': [
                 {'region': region, 'visits': visits}
                 for region, visits in sorted(self.region_visits.items())

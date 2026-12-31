@@ -58,10 +58,8 @@ class GridRefinement(unittest.TestCase):
                 self.assertEqual(search.get_best_elite().evaluation_id, 0)
                 self.assertEqual(search.subdivisions, 3 if bins == 1 else 4)
                 self.assertEqual(len(search.leaves), 2)
-                with TemporaryDirectory() as tmp:
-                    path = Path(tmp) / 'grid.json'
-                    search.export_grid(path)
-                    data = json.loads(path.read_text())
+                # Synthetic measurements exercise split geometry independently of the VM feature contract.
+                data = search.archive_data()
                 self.assertEqual(data['schema_version'], 3)
                 self.assertEqual(data['stats']['vm_ticks'], 12)
                 self.assertEqual(data['stats']['logical_coarse_capacity'], bins ** 4)
