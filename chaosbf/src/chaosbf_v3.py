@@ -10,7 +10,7 @@ import random
 import secrets
 import zlib
 from math import log2, exp
-from typing import List, Optional, Dict, Tuple, Deque
+from typing import List, Optional, Dict, Sequence
 import sys
 import json
 from dataclasses import dataclass, asdict
@@ -20,6 +20,20 @@ import numpy as np
 
 OPS = "><+-[].,^v:;?*@=!{}#%~"
 SAFE_OPS = "><+-.,^v:?*@=!#%~"
+
+# Signed changes in simulated energy, before depth and write charges.
+LEGACY_COST_POLICY = 1
+COST_POLICY = 2
+_BASE_DELTAS = {
+    '>': -1, '<': -1, '+': -2, '-': -2, '.': -1, ',': -1,
+    '^': -1, 'v': -1, ':': 0, ';': 0, '?': -2, '*': -10, '@': -6,
+    '=': 0, '!': -1, '{': -2, '}': 0, '#': 0, '%': -1, '~': -1,
+}
+_COST_POLICIES = {
+    COST_POLICY: _BASE_DELTAS,
+    LEGACY_COST_POLICY: {**_BASE_DELTAS, '-': 1, '~': 5},
+}
+LEARNING_WINDOW = 1000
 
 
 def K(b: str) -> float:
@@ -104,7 +118,8 @@ class ChaosBFv3:
         # Lyapunov estimation
         track_lyapunov: bool = False,
         verbose: bool = False,
-        quiet: Optional[bool] = None
+        quiet: Optional[bool] = None,
+        cost_policy: int = COST_POLICY
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
@@ -125,6 +140,9 @@ class ChaosBFv3:
         self.O = ""
         
         # Thermodynamic state
+        if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
+            raise ValueError(f"Unknown cost policy: {cost_policy!r}")
+        self.cost_policy = cost_policy
         self.E = E
         self.E_initial = E
         self.T = T
@@ -174,10 +192,14 @@ class ChaosBFv3:
         self.adaptive_mutation = adaptive_mutation
         
         # Learning parameters
+        if not 0 <= learning_rate_limit <= 0.05:
+            raise ValueError("learning_rate_limit must be between 0 and 0.05")
+        if not 0 <= learning_cap:
+            raise ValueError("learning_cap must be nonnegative")
         self.learning_cap = learning_cap
         self.learning_rate_limit = learning_rate_limit
-        self.learning_energy_gained = 0.0
-        self.learning_window_start = 0
+        self.learning_credit_total = 0.0
+        self._start_learning_window(0)
         
         # Metropolis acceptance
         self.use_metropolis = use_metropolis
@@ -292,38 +314,14 @@ class ChaosBFv3:
             return min(dH * self.T, max_credit)  # Positive (credit)
     
     def landauer_cost(self, cell_value_before: int, cell_value_after: int) -> float:
-        """
-        Calculate Landauer cost for information erasure (legacy method).
-        
-        Charge energy when a write reduces local Shannon information.
-        """
-        # Simple proxy: if we're resetting to 0, charge Landauer cost
-        if cell_value_before != 0 and cell_value_after == 0:
-            return -0.5  # Small Landauer cost
-        return 0.0
-    
+        """Apply the fixed nonzero-to-zero write charge in both cost policies."""
+        return -0.5 if cell_value_before != 0 and cell_value_after == 0 else 0.0
+
     def deltaE(self, op: str, depth: int = 0) -> float:
-        """Calculate energy change for an operation."""
-        leak = 0.0
-        if op in '[]{}':
-            leak = min(self.leak_max, 1.0 + depth / 3.0)
-        
-        base_costs = {
-            '>': -1, '<': -1,
-            '+': -2, '-': +1,
-            '.': -1, ',': -1,
-            '^': -1, 'v': -1,
-            ':': 0,
-            ';': 0,  # Pure entropy operation
-            '?': -2, '*': -10, '@': -6,
-            '=': 0,  # Energy gain calculated separately
-            '!': -1,
-            '{': -2, '}': 0,
-            '#': 0, '%': -1, '~': +5
-        }
-        
-        return base_costs.get(op, 0) - leak
-    
+        """Signed base change including depth, excluding write and learning effects."""
+        leak = min(self.leak_max, 1.0 + depth / 3.0) if op in '[]{}' else 0.0
+        return _COST_POLICIES[self.cost_policy].get(op, 0) - leak
+
     def local_deltaE_map(self, code: List[str]) -> np.ndarray:
         """
         Compute local energy cost map for energy-aware crossover.
@@ -509,57 +507,36 @@ class ChaosBFv3:
         self.replications += 1
         return g
     
+    def _start_learning_window(self, tick: int):
+        """Fix the allowance before the first instruction of each window."""
+        self.learning_window_start = tick
+        self.learning_budget = self.learning_rate_limit * max(0.0, self.E)
+        self.learning_energy_gained = 0.0
+
     def learn(self):
-        """
-        Peephole optimization with rate-limited energy credit.
-        
-        Prevents learning bursts from leveraging stale ΔF samples.
-        """
-        s_before = ''.join(self.code)
-        
-        # Check rate limit
-        steps_since_window = self.steps_executed - self.learning_window_start
-        if steps_since_window >= 1000:
-            self.learning_energy_gained = 0.0
-            self.learning_window_start = self.steps_executed
-        
-        # Calculate energy cost before optimization
-        E_before = self._estimate_energy_cost(s_before)
-        
-        # Apply peephole optimizations
-        s_after = s_before.replace('+-', '').replace('-+', '')
-        s_after = s_after.replace('><', '').replace('<>', '')
-        
-        if s_before == s_after:
+        """Remove cancelling pairs and credit only the available allowance."""
+        before = ''.join(self.code)
+        after = before.replace('+-', '').replace('-+', '')
+        after = after.replace('><', '').replace('<>', '')
+        if before == after:
             return
-        
-        # Calculate energy cost after optimization
-        E_after = self._estimate_energy_cost(s_after)
-        
-        # Energy saved
-        dE = E_before - E_after
-        
-        # Entropy change
-        dS = max(0.0, K(s_before) - K(s_after)) * 0.1
-        
-        # Free energy gain
-        dF = dE - self.T * dS
-        
-        # Credit with rate limit
-        if dF > 0:
-            max_gain = self.learning_rate_limit * self.E
-            available = max_gain - self.learning_energy_gained
-            
-            if available > 0:
-                energy_gain = min(self.learning_cap * dF, available)
-                self.E += energy_gain
-                self.learning_energy_gained += energy_gain
-                self.learns += 1
-        
-        self.code = list(s_after)
-    
-    def _estimate_energy_cost(self, code: str) -> float:
-        """Estimate total energy cost of executing a code segment."""
+
+        self.code = list(after)
+        available = self.learning_budget - self.learning_energy_gained
+        if available <= 0:
+            return
+
+        saved = self._estimate_energy_cost(before) - self._estimate_energy_cost(after)
+        complexity_loss = max(0.0, K(before) - K(after)) * 0.1
+        credit = min(self.learning_cap * (saved - self.T * complexity_loss), available)
+        if credit > 0:
+            self.E += credit
+            self.learning_energy_gained += credit
+            self.learning_credit_total += credit
+            self.learns += 1
+
+    def _estimate_energy_cost(self, code: Sequence[str]) -> float:
+        """Static sum of absolute instruction costs under the active policy."""
         cost = 0.0
         depth = 0
         for c in code:
@@ -709,9 +686,9 @@ class ChaosBFv3:
             'K_output': K_output
         }
     
-    def step(self):
-        """Execute one instruction."""
-        if not self.code:
+    def step(self) -> bool:
+        """Finish one instruction, or return False without changing a halted VM."""
+        if self.E <= 0 or not self.code:
             return False
         
         self.ip = self.ip % len(self.code)
@@ -724,10 +701,6 @@ class ChaosBFv3:
         
         # Apply energy cost
         self.E += self.deltaE(op, depth)
-        
-        # Landauer cost for writes
-        if op in '+-,':
-            old_val = self.M[self.p]
         
         # Execute operation
         if op == '>':
@@ -847,6 +820,8 @@ class ChaosBFv3:
         
         self.ip = self.ip + 1
         self.steps_executed += 1
+        if self.steps_executed % LEARNING_WINDOW == 0:
+            self._start_learning_window(self.steps_executed)
         
         # PID controller update
         if self.use_pid and self.steps_executed % self.pid_interval == 0:
@@ -875,11 +850,11 @@ class ChaosBFv3:
             print(f"  Metropolis: {'enabled' if self.use_metropolis else 'disabled'}")
             print()
         
-        while self.E > 0 and steps > 0:
+        for _ in range(steps):
             if halt_at_end and self.ip >= len(self.code):
                 break
-            self.step()
-            steps -= 1
+            if not self.step():
+                break
         
         if not self.quiet:
             print("\n=== HALT ===")
@@ -893,7 +868,9 @@ class ChaosBFv3:
         """Print final statistics."""
         print(f"Final state:")
         print(f"  Seed: {self.seed}")
+        print(f"  Cost policy: {self.cost_policy}")
         print(f"  Energy: {self.E:.2f}")
+        print(f"  Learning credit: {self.learning_credit_total:.2f}")
         print(f"  Temperature: {self.T:.2f}")
         print(f"  Entropy: {self.S:.2f}")
         print(f"  Free Energy: {self.free_energy():.2f}")
@@ -919,7 +896,12 @@ class ChaosBFv3:
         
         return {
             'seed': self.seed,
+            'cost_policy': self.cost_policy,
             'energy': self.E,
+            'learning_credit_total': self.learning_credit_total,
+            'learning_window_start': self.learning_window_start,
+            'learning_budget': self.learning_budget,
+            'learning_energy_gained': self.learning_energy_gained,
             'temperature': self.T,
             'entropy': self.S,
             'free_energy': self.free_energy(),
@@ -968,6 +950,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('code', help='Program code')
     parser.add_argument('--energy', type=float, default=200.0)
+    parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES),
+                        default=COST_POLICY, help='2 charges decrement and restore (default), 1 uses legacy base rewards')
     parser.add_argument('--temp', type=float, default=0.5)
     parser.add_argument('--steps', type=int, default=20000)
     parser.add_argument('--seed', type=int)
@@ -984,6 +968,7 @@ def main():
     cbf = ChaosBFv3(
         args.code,
         E=args.energy,
+        cost_policy=args.cost_policy,
         T=args.temp,
         seed=args.seed,
         use_pid=not args.no_pid,
