@@ -56,3 +56,17 @@ pub fn delta_e(op: Op, depth: usize, slocal: f32) -> f32 {
 
 // Available ops for mutation
 pub const OPS: &[u8] = b"><+-[].,^v:;?*@=!{}#%~";
+
+// Python cost policy 2 for static proposals. Runtime charging retains its
+// existing policy, and entropy-sensitive instructions contribute zero here.
+pub const MUTATION_OPS: &[u8] = b"><+-.,^v:;?*@=!#%~";
+
+pub fn proposal_cost(op: u8) -> i32 {
+    match op {
+        b'+' | b'-' | b'?' => 2,
+        b'*' => 10,
+        b'@' => 6,
+        b'>' | b'<' | b'.' | b',' | b'^' | b'v' | b'!' | b'%' | b'~' => 1,
+        _ => 0,
+    }
+}

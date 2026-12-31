@@ -48,3 +48,74 @@ for (const path of [
     assert.ok(Math.abs(rate - expected[i]) <= 0.02);
   }
 }
+
+function run(module, code, { seed = 0n, energy = 2000, temperature = 0, gate = false } = {}) {
+  const wasm = new WebAssembly.Instance(module).exports;
+  assert.equal(wasm.telemetry_version(), 1);
+  const bytes = new TextEncoder().encode(code);
+  const ptr = wasm.get_code_input_ptr();
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  wasm.init_sim(seed, 16, 16, ptr, bytes.length, energy, temperature);
+  wasm.set_metropolis(gate);
+  return wasm;
+}
+
+function snapshot(wasm) {
+  const metricsPtr = wasm.get_metrics_ptr();
+  const telemetryPtr = wasm.get_telemetry_v1_ptr();
+  const tapePtr = wasm.get_mem_ptr();
+  const length = wasm.get_mem_len();
+  const buffer = wasm.memory.buffer;
+  return {
+    metrics: [...new Float32Array(buffer, metricsPtr, 20)],
+    telemetry: [...new Float64Array(buffer, telemetryPtr, 12)],
+    tape: [...new Uint8Array(buffer, tapePtr, length)],
+  };
+}
+
+for (const path of [
+  'target/wasm32-unknown-unknown/release/chaosbf_wasm.wasm',
+  'www/chaosbf_wasm.wasm',
+  'www/pkg/chaosbf_wasm.wasm',
+]) {
+  const module = new WebAssembly.Module(readFileSync(path));
+  const empty = run(module, '', { energy: 37, temperature: 0.5 });
+  const initial = snapshot(empty);
+  assert.equal(initial.metrics[4], 37);
+  assert.deepEqual(initial.telemetry.slice(0, 8), [0, 0, 0, 0.1, 0, 1, NaN, NaN]);
+  empty.step_sim(100);
+  assert.deepEqual(snapshot(empty), initial);
+
+  const halted = run(module, '+', { energy: 1 });
+  halted.step_sim(100);
+  const terminal = snapshot(halted);
+  assert.equal(terminal.telemetry[5], 2);
+  assert.equal(terminal.telemetry[11], 1);
+  halted.step_sim(100);
+  assert.deepEqual(snapshot(halted), terminal);
+
+  const program = '?'.repeat(200);
+  const gated = run(module, program, { gate: true });
+  const ungated = run(module, program);
+  const replay = run(module, program, { gate: true });
+  for (const wasm of [gated, ungated, replay]) wasm.step_sim(180);
+  const result = snapshot(gated);
+  assert.deepEqual(result, snapshot(replay));
+  const [attempted, accepted, rejected, , , , rate] = result.telemetry;
+  assert.ok(rejected > 0);
+  assert.equal(attempted, accepted + rejected);
+  assert.equal(rate, accepted / attempted);
+  const open = snapshot(ungated).telemetry;
+  assert.ok(open[0] > 0);
+  assert.equal(open[2], 0);
+  assert.equal(open[6], 1);
+
+  const controller = run(module, '{', { temperature: 0.1 });
+  controller.set_pid_params(1, -0.1, 0, true);
+  assert.ok(snapshot(controller).telemetry[10] < 0);
+  controller.set_variance_shaping(0.4, true);
+  assert.equal(snapshot(controller).telemetry[10], 0);
+  controller.step_sim(250);
+  assert.equal(snapshot(controller).telemetry[4], 200);
+  console.log(path, 'runtime telemetry, seed zero, gates and halt passed');
+}

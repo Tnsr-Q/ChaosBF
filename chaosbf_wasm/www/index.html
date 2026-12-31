@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ChaosBF Soup - Real-time Evolution</title>
+  <title>ChaosBF Soup</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -154,14 +154,21 @@
       border-color: #00ff00;
     }
 
-    #fps {
-      position: absolute;
-      top: 10px;
-      right: 10px;
-      background: rgba(0, 0, 0, 0.7);
-      padding: 8px 12px;
-      border: 1px solid #00ff00;
-      font-size: 12px;
+    #main { min-width: 0; gap: 12px; }
+    #canvas { width: min(100%, 512px, 65vh); height: auto; }
+    #status, #fps, #activity, #zoom { width: 100%; max-width: 512px; }
+    #zoom { overflow-wrap: anywhere; line-height: 1.7; }
+    #sidebar { flex-shrink: 0; }
+    button, input[type="range"] { min-height: 44px; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .preset { text-align: left; width: 100%; }
+
+    @media (max-width: 680px) {
+      body { height: auto; min-height: 100dvh; overflow: auto; flex-direction: column; }
+      #main { order: -1; padding: 16px; }
+      #canvas { width: min(100%, 44vh); }
+      #sidebar { width: 100%; border-right: 0; }
+      input[type="text"], input[type="number"], textarea { font-size: 16px; }
     }
   </style>
 </head>
@@ -171,25 +178,25 @@
 
     <div class="section">
       <h2>PRESETS</h2>
-      <div class="preset" data-preset="soup">
+      <button class="preset" data-preset="soup">
         Primordial Soup - Random evolution
-      </div>
-      <div class="preset" data-preset="replicator">
+      </button>
+      <button class="preset" data-preset="replicator">
         Replicator - Self-copying patterns
-      </div>
-      <div class="preset" data-preset="critical">
-        Critical Dance - λ≈1 dynamics
-      </div>
-      <div class="preset" data-preset="learner">
+      </button>
+      <button class="preset" data-preset="critical">
+        Critical Dance - Branch hit controller
+      </button>
+      <button class="preset" data-preset="learner">
         Learning Soup - Optimization-driven
-      </div>
+      </button>
     </div>
 
     <div class="section">
       <h2>CONFIGURATION</h2>
       <div class="control">
-        <label>Grid Size</label>
-        <input type="number" id="gridSize" value="128" min="32" max="512" step="16">
+        <label>Square grid (1–256 per side)</label>
+        <input type="number" id="gridSize" value="128" min="1" max="256" step="1">
       </div>
       <div class="control">
         <label>Initial Code</label>
@@ -197,11 +204,11 @@
       </div>
       <div class="control">
         <label>Energy (E₀)</label>
-        <input type="number" id="energy" value="200" min="10" max="1000" step="10">
+        <input type="number" id="energy" value="200" min="0" step="any">
       </div>
       <div class="control">
         <label>Temperature (T₀)</label>
-        <input type="number" id="temp" value="0.6" min="0.01" max="2.0" step="0.05">
+        <input type="number" id="temp" value="0.6" min="0" max="2.0" step="any">
       </div>
       <div class="control">
         <label>Seed (random if empty)</label>
@@ -212,8 +219,8 @@
     <div class="section">
       <h2>CONTROLS</h2>
       <button id="btnStart">▶ Start</button>
-      <button id="btnStop">■ Stop</button>
-      <button id="btnReset">⟲ Reset</button>
+      <button id="btnStop">Pause</button>
+      <button id="btnReset">Reset / Apply</button>
       <div class="control" style="margin-top: 15px;">
         <label>Speed (ticks/frame)</label>
         <input type="range" id="speed" min="10" max="1000" value="100" step="10">
@@ -229,7 +236,7 @@
         <div><span>Temperature (T):</span><span id="m_t">0.60</span></div>
         <div><span>Entropy (S):</span><span id="m_s">0.0</span></div>
         <div><span>Free Energy (F):</span><span id="m_f">200.0</span></div>
-        <div><span>λ (branching):</span><span id="m_lambda">1.00</span></div>
+        <div><span>Branch hit rate:</span><span id="m_branchRate">—</span></div>
       </div>
     </div>
 
@@ -241,26 +248,42 @@
         <div><span>Crossovers:</span><span id="m_crossovers">0</span></div>
         <div><span>Learns:</span><span id="m_learns">0</span></div>
         <div><span>Genome Bank:</span><span id="m_bank">0</span></div>
-        <div><span>Elite Count:</span><span id="m_elite">0</span></div>
+        <div><span>Mutation acceptance:</span><span id="m_acceptance">—</span></div>
+        <div><span>Proposal radius:</span><span id="m_radius">—</span></div>
       </div>
     </div>
   </div>
 
   <div id="main">
     <canvas id="canvas" width="512" height="512"></canvas>
-    <div id="fps">FPS: --</div>
+    <p id="status" role="status">Initializing</p>
+    <p id="fps">VM ticks/s — · Render FPS —</p>
+    <p id="activity">Tape activity —</p>
+    <p id="zoom"></p>
   </div>
 
   <script type="module">
     import { Renderer } from './renderer.js';
 
-    const canvas = document.getElementById('canvas');
+    const byId = id => document.getElementById(id);
+    const canvas = byId('canvas');
     const worker = new Worker('./worker.js', { type: 'module' });
+    const start = byId('btnStart');
+    const pause = byId('btnStop');
+    const speed = byId('speed');
 
-    let renderer = null;
-    let running = false;
-    let lastFrameTime = 0;
-    let fps = 0;
+    let generation = 0;
+    let renderer;
+    let previousFrame;
+    let lastRenderTime;
+    let pending = false;
+    let state;
+    const metricFields = {
+      step: 'step', e: 'e', t: 't', s: 's', f: 'f', branchRate: 'branchRate',
+      mutations: 'mutations', replications: 'replications', crossovers: 'crossovers',
+      learns: 'learns', bank: 'bank', acceptance: 'acceptance', radius: 'radius',
+    };
+    const precision = { e: 1, t: 2, s: 2, f: 1, branchRate: 2, acceptance: 2, radius: 3 };
 
     // Presets
     const presets = {
@@ -286,123 +309,117 @@
       }
     };
 
-    // Load preset
-    document.querySelectorAll('.preset').forEach(el => {
-      el.addEventListener('click', () => {
-        const preset = presets[el.dataset.preset];
-        if (preset) {
-          document.getElementById('code').value = preset.code;
-          document.getElementById('energy').value = preset.energy;
-          document.getElementById('temp').value = preset.temp;
-        }
+    function updateState(next, reason) {
+      state = next;
+      pending = false;
+      const name = next[0].toUpperCase() + next.slice(1);
+      byId('status').textContent = reason ? `${name} · ${reason}` : name;
+      start.disabled = next !== 'ready' && next !== 'paused';
+      start.textContent = next === 'paused' ? 'Resume' : 'Start';
+      pause.disabled = next !== 'running';
+      lastRenderTime = undefined;
+      byId('fps').textContent = 'VM ticks/s — · Render FPS —';
+    }
+
+    function send(type, payload) {
+      worker.postMessage({ type, generation, payload });
+    }
+
+    function reset() {
+      generation += 1;
+      previousFrame = undefined;
+      byId('activity').textContent = 'Tape activity —';
+      byId('zoom').textContent = '';
+      for (const id of Object.values(metricFields)) byId(`m_${id}`).textContent = '—';
+      updateState('initializing');
+
+      const size = byId('gridSize').valueAsNumber;
+      const validSize = Number.isInteger(size) && size >= 1 && size <= 256;
+      renderer = new Renderer(canvas, validSize ? size : 1, validSize ? size : 1);
+      send('reset', {
+        width: size,
+        height: size,
+        code: byId('code').value,
+        e0: byId('energy').valueAsNumber,
+        t0: byId('temp').valueAsNumber,
+        seed: byId('seed').value.trim(),
+        ticksPerFrame: Number(speed.value),
+      });
+    }
+
+    document.querySelectorAll('.preset').forEach(button => {
+      button.addEventListener('click', () => {
+        const preset = presets[button.dataset.preset];
+        byId('code').value = preset.code;
+        byId('energy').value = preset.energy;
+        byId('temp').value = preset.temp;
+        reset();
       });
     });
 
-    // Initialize
-    function init() {
-      const size = parseInt(document.getElementById('gridSize').value);
-      canvas.width = size;
-      canvas.height = size;
-      renderer = new Renderer(canvas, size, size);
+    start.addEventListener('click', () => {
+      if (pending) return;
+      pending = true;
+      start.disabled = true;
+      send('start');
+    });
+    pause.addEventListener('click', () => {
+      pause.disabled = true;
+      send('pause');
+    });
+    byId('btnReset').addEventListener('click', reset);
+    speed.addEventListener('input', () => {
+      byId('speedVal').textContent = speed.value;
+      send('speed', Number(speed.value));
+    });
 
-      const config = {
-        width: size,
-        height: size,
-        code: document.getElementById('code').value,
-        e0: parseFloat(document.getElementById('energy').value),
-        t0: parseFloat(document.getElementById('temp').value),
-        seed: document.getElementById('seed').value ?
-              parseInt(document.getElementById('seed').value) :
-              Date.now(),
-        theta_rep: 6.0,
-        landauer_win: 16,
-      };
-
-      worker.postMessage({ type: 'init', payload: config });
+    function updateTape(frame) {
+      let nonzero = 0;
+      let changed = 0;
+      let firstNonzero = -1;
+      let firstChange = -1;
+      for (let i = 0; i < frame.length; i++) {
+        if (frame[i]) {
+          nonzero += 1;
+          if (firstNonzero < 0) firstNonzero = i;
+        }
+        if (previousFrame && frame[i] !== previousFrame[i]) {
+          changed += 1;
+          if (firstChange < 0) firstChange = i;
+        }
+      }
+      const changes = previousFrame ? ` · ${changed} changed since last frame` : '';
+      byId('activity').textContent = `${nonzero} nonzero cells${changes}`;
+      const offset = Math.max(0, firstChange >= 0 ? firstChange : firstNonzero);
+      const cells = frame.slice(offset, offset + 12);
+      byId('zoom').textContent = `Tape from cell ${offset} · ${cells.join(' ')}`;
+      previousFrame = frame;
     }
 
-    // Start simulation
-    document.getElementById('btnStart').addEventListener('click', () => {
-      if (!running) {
-        running = true;
-        document.getElementById('btnStart').classList.add('active');
-        worker.postMessage({ type: 'start' });
+    worker.onmessage = ({ data }) => {
+      if (data.generation !== generation) return;
+      if (data.type === 'state') {
+        updateState(data.state, data.reason);
+        return;
       }
-    });
-
-    // Stop simulation
-    document.getElementById('btnStop').addEventListener('click', () => {
-      running = false;
-      document.getElementById('btnStart').classList.remove('active');
-      worker.postMessage({ type: 'stop' });
-    });
-
-    // Reset simulation
-    document.getElementById('btnReset').addEventListener('click', () => {
-      running = false;
-      document.getElementById('btnStart').classList.remove('active');
-      worker.postMessage({ type: 'stop' });
-      setTimeout(init, 100);
-    });
-
-    // Speed control
-    const speedInput = document.getElementById('speed');
-    const speedVal = document.getElementById('speedVal');
-    speedInput.addEventListener('input', () => {
-      const val = parseInt(speedInput.value);
-      speedVal.textContent = val;
-      worker.postMessage({ type: 'setSpeed', payload: { ticksPerFrame: val } });
-    });
-
-    // Worker messages
-    worker.onmessage = (e) => {
-      const { type, frame, metrics, error } = e.data;
-
-      if (type === 'ready') {
-        console.log('Simulation ready');
-      } else if (type === 'frame') {
-        // Render frame
-        renderer.render(frame);
-
-        // Update metrics
-        updateMetrics(metrics);
-
-        // Calculate FPS
-        const now = performance.now();
-        if (lastFrameTime > 0) {
-          const delta = now - lastFrameTime;
-          fps = Math.round(1000 / delta);
-          document.getElementById('fps').textContent = `FPS: ${fps}`;
-        }
-        lastFrameTime = now;
-
-        // Return buffer ownership to worker
-        worker.postMessage({ type: 'frame_ack' }, [frame.buffer]);
-        // TODO: Ensure the worker handles 'frame_ack' messages to reclaim buffer ownership and prevent memory leaks.
-      } else if (type === 'error') {
-        console.error('Worker error:', error);
-        running = false;
-        document.getElementById('btnStart').classList.remove('active');
+      const { frame, metrics } = data;
+      renderer.render(frame);
+      updateTape(frame);
+      for (const [key, id] of Object.entries(metricFields)) {
+        const value = metrics[key];
+        byId(`m_${id}`).textContent = Number.isFinite(value) ? value.toFixed(precision[key] ?? 0) : '—';
+      }
+      const now = performance.now();
+      if (state === 'running') {
+        const elapsed = now - lastRenderTime;
+        const fps = elapsed > 0 ? (1000 / elapsed).toFixed(0) : '—';
+        const ticks = metrics.ticksPerSecond?.toFixed(0) ?? '—';
+        byId('fps').textContent = `VM ticks/s ${ticks} · Render FPS ${fps}`;
+        lastRenderTime = now;
       }
     };
-
-    function updateMetrics(m) {
-      document.getElementById('m_step').textContent = m.step;
-      document.getElementById('m_e').textContent = m.e.toFixed(1);
-      document.getElementById('m_t').textContent = m.t.toFixed(2);
-      document.getElementById('m_s').textContent = m.s.toFixed(2);
-      document.getElementById('m_f').textContent = m.f.toFixed(1);
-      document.getElementById('m_lambda').textContent = m.lambda_hat.toFixed(2);
-      document.getElementById('m_mutations').textContent = m.mutations;
-      document.getElementById('m_replications').textContent = m.replications;
-      document.getElementById('m_crossovers').textContent = m.crossovers;
-      document.getElementById('m_learns').textContent = m.learns;
-      document.getElementById('m_bank').textContent = m.genome_bank_size;
-      document.getElementById('m_elite').textContent = m.elite_count;
-    }
-
-    // Initialize on load
-    init();
+    worker.onerror = event => updateState('error', event.message || 'Worker failed to start');
+    reset();
   </script>
 </body>
 </html>
