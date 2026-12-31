@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -16,7 +17,11 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     launch = {"executable_path": executable} if executable else {}
     browser = browser_type.launch(**launch)
     profile = playwright.devices["iPhone 13"] if mobile else {"viewport": {"width": 1440, "height": 1050}}
-    context = browser.new_context(**profile, offline=True, accept_downloads=True, reduced_motion="reduce")
+    # WebKit's offline emulation can reject file:// navigation itself.
+    # Block network destinations without interfering with local documents.
+    context = browser.new_context(**profile, offline=not mobile, accept_downloads=True,
+                                  reduced_motion="reduce")
+    context.route(re.compile(r"^https?://"), lambda route: route.abort("internetdisconnected"))
     page = context.new_page()
     errors, remote_requests = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -151,7 +156,7 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     assert not errors, errors
     assert not remote_requests, remote_requests
     result = {"engine": engine, "version": browser.version, "profile": "iPhone 13 emulation" if mobile else "desktop",
-              "offline": True, "reduced_motion": True, "evaluations": len(events), "status": "passed"}
+              "local_file": True, "network_blocked": True, "reduced_motion": True, "evaluations": len(events), "status": "passed"}
     context.close()
     browser.close()
     return result
