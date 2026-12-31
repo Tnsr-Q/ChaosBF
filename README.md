@@ -30,8 +30,8 @@ python chaosbf/src/chaosbf_v3.py '++++++++[>++++++++<-]>+.,' --seed 42 --energy 
 Look for `Steps: 109` and `Final Output: A`. The loop adds eight to cell 1
 eight times. The final `>+` makes 65, `.` emits the character and `,` clears
 the cell. The CLI wraps at the end of the program, so the step budget stops it
-after one pass. There are no branch trials here. The displayed
-`Branching Factor: 1.00` is the default for an empty history.
+after one pass. There are no branch trials here, so the hit rate is
+unavailable (`null` in JSON).
 
 ## Python v3 operators
 
@@ -47,7 +47,7 @@ steps without invoking an operator. Keep explanatory text outside the program.
 | `.` `,` | Append the current byte as a character to the output buffer, or reset the cell to zero. Comma never reads stdin. |
 | `^` `v` | Raise or lower temperature within the configured bounds. |
 | `:` `;` | Cache a local tape entropy estimate, or add the cached value to the entropy accumulator. |
-| `?` | Attempt a random code edit with probability `min(0.95, 0.2 + 0.6T)`. An attempt can leave the code unchanged. |
+| `?` | Propose edits with probability `min(0.95, 0.2 + 0.6T)`. Only nonstructural instructions are eligible. The optional acceptance gate can reject the entire proposal. |
 | `*` `@` | Above the free energy threshold, `*` saves the current code in the genome bank and attempts edits to the active code. `@` crosses the active code with a bank entry if available. |
 | `=` | Remove adjacent cancelling instruction pairs. This can earn an energy credit. |
 | `!` `~` | Save a program that passes the elite score threshold, or reload a random saved elite and cool down if free energy is negative. |
@@ -80,16 +80,37 @@ PY
 
 ### Interpreting results
 
-- **Energy** uses model units. The VM computes `F = E - T*S` and applies
-  instruction costs and credits. Python v3 adds a fixed charge for certain
-  writes to zero. These rules do not measure physical heat or erasure.
-- **Branching factor** (also labeled λ) estimates hit frequency among recorded
-  `{` trials. The specified hit probability is `min(0.9, 0.3 + 0.4T)`.
+- **Energy** uses model units. The VM computes `F = E - T*S`. Under
+  [cost policy 2](chaosbf/docs/v3_cost_policy.md), decrement costs 2 and
+  restore costs 1 before any write charge. Use `--cost-policy 1` for legacy
+  base rewards. Learning credits have their own 1,000-tick budget.
+  These rules do not measure physical heat or erasure.
+- **Branch hit rate** measures the fraction of hits among the last 200
+  `{` trials by default. The hit probability is `min(0.9, 0.3 + 0.4T)`.
+  The [PID controller](chaosbf/docs/pid_controller.md) targets 0.60 by
+  default and skips updates without new trials.
   A Lyapunov estimate would require separate divergence measurements.
   The frequency alone cannot establish criticality.
 - **Replications** count copies saved to the genome bank. Each copy is a
   code string without its own running VM. Count independently evaluated
   offspring separately when comparing search runs.
+- **Mutation acceptance** counts decisions on eligible proposals, including
+  edits during replication. With `--metropolis` the [gate](chaosbf/docs/mutation_policy.md)
+  compares static instruction costs. The measured rate is undefined until
+  the first decision.
+
+### Checking Python v3 behavior
+
+Run the focused fixtures from the repository root with the environment active.
+
+```sh
+python chaosbf/tests/validation_suite.py --verbose
+(cd chaosbf/tests && python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures)
+```
+
+The first command prints JSON for the entropy, learning, branch and mutation
+fixtures. It excludes AURORA coverage and Lyapunov analysis. The
+[batch execution guide](chaosbf/docs/v3_measurements.md) covers seeded runs.
 
 ## Experimental browser demo
 
@@ -112,9 +133,9 @@ Paths in this section are relative to [chaosbf/](chaosbf/).
   the archived v2 interpreter. `src/visualize.py` and `tests/test_chaosbf.py`
   target the older `chaosbf.py`. `examples/seed_programs.py` and
   `quickstart.sh` rely on a machine-specific source path.
-- `tests/validation_suite.py` and the legacy tests use absolute import paths
-  that fail in a clean checkout. The saved results also contain placeholders.
-  [Replacement tests are tracked in #23](https://github.com/Tnsr-Q/ChaosBF/issues/23).
+- The saved validation report contains placeholders. The broader
+  [Phase 1 verification suite](https://github.com/Tnsr-Q/ChaosBF/issues/23)
+  remains open.
 - `src/zoom_grid_map_elites.py` uses built-in founders and defaults to an
   absolute output path. Requested iterations can exceed actual offspring
   evaluations. [Budget handling is tracked in #19](https://github.com/Tnsr-Q/ChaosBF/issues/19).
