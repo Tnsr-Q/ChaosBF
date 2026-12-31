@@ -4,11 +4,17 @@ Visualization and analysis tools for ChaosBF.
 """
 
 import sys
-sys.path.insert(0, '/home/ubuntu/chaosbf/src')
+from pathlib import Path
+
 from chaosbf import ChaosBF, K
-import matplotlib.pyplot as plt
-import matplotlib
-matplotlib.use('Agg')  # Non-interactive backend
+
+
+
+def _plotting():
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    return plt
 
 
 class ChaosBFTracer(ChaosBF):
@@ -57,6 +63,7 @@ class ChaosBFTracer(ChaosBF):
     
     def plot_thermodynamics(self, output_path: str):
         """Plot thermodynamic state variables over time."""
+        plt = _plotting()
         fig, axes = plt.subplots(2, 2, figsize=(14, 10))
         fig.suptitle('ChaosBF Thermodynamic State Evolution', fontsize=16, fontweight='bold')
         
@@ -97,6 +104,7 @@ class ChaosBFTracer(ChaosBF):
     
     def plot_evolution(self, output_path: str):
         """Plot evolutionary dynamics over time."""
+        plt = _plotting()
         fig, axes = plt.subplots(2, 2, figsize=(14, 10))
         fig.suptitle('ChaosBF Evolutionary Dynamics', fontsize=16, fontweight='bold')
         
@@ -143,6 +151,7 @@ class ChaosBFTracer(ChaosBF):
     
     def plot_criticality(self, output_path: str):
         """Plot criticality and complexity metrics."""
+        plt = _plotting()
         fig, axes = plt.subplots(2, 2, figsize=(14, 10))
         fig.suptitle('ChaosBF Criticality & Complexity', fontsize=16, fontweight='bold')
         
@@ -191,7 +200,7 @@ class ChaosBFTracer(ChaosBF):
         print(f"Saved criticality plot to {output_path}")
         plt.close()
     
-    def plot_all(self, prefix: str = '/home/ubuntu/chaosbf/output/trace'):
+    def plot_all(self, prefix: str = 'trace'):
         """Generate all visualization plots."""
         self.plot_thermodynamics(f'{prefix}_thermodynamics.png')
         self.plot_evolution(f'{prefix}_evolution.png')
@@ -217,7 +226,7 @@ class ChaosBFTracer(ChaosBF):
         print(f"Saved trace data to {output_path}")
 
 
-def compare_programs(programs: dict, steps: int = 5000, output_prefix: str = '/home/ubuntu/chaosbf/output/comparison'):
+def compare_programs(programs: dict, steps: int = 5000, output_prefix: str = 'comparison'):
     """
     Compare multiple ChaosBF programs side-by-side.
     
@@ -240,6 +249,7 @@ def compare_programs(programs: dict, steps: int = 5000, output_prefix: str = '/h
         results[name] = cbf
     
     # Create comparison plots
+    plt = _plotting()
     fig, axes = plt.subplots(2, 3, figsize=(18, 12))
     fig.suptitle('ChaosBF Program Comparison', fontsize=16, fontweight='bold')
     
@@ -321,13 +331,31 @@ def compare_programs(programs: dict, steps: int = 5000, output_prefix: str = '/h
 
 def main():
     """Command-line interface for visualization."""
+    if len(sys.argv) > 1 and sys.argv[1] == '--archive':
+        import argparse
+        from grid_archive import read_archive
+
+        parser = argparse.ArgumentParser(description='Inspect saved grid champions and archive metadata')
+        parser.add_argument('--archive', required=True)
+        args = parser.parse_args()
+        try:
+            archive = read_archive(args.archive)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        for diagnostic in archive.diagnostics:
+            print(diagnostic, file=sys.stderr)
+        for cell, record in archive.champions():
+            print(f"{cell}\t{record['fitness']:.8g}\t{record['genome']}")
+        return
+
     if len(sys.argv) < 2:
         print("Usage: python visualize.py <code> [options]")
+        print("       python visualize.py --archive PATH")
         print("Options:")
         print("  --energy E       Initial energy (default: 200)")
         print("  --temp T         Initial temperature (default: 0.5)")
         print("  --steps N        Max steps (default: 5000)")
-        print("  --output PATH    Output prefix (default: /home/ubuntu/chaosbf/output/trace)")
+        print("  --output PATH    Output prefix (default: trace)")
         sys.exit(1)
     
     code = sys.argv[1]
@@ -336,7 +364,7 @@ def main():
     E = 200.0
     T = 0.5
     steps = 5000
-    output = '/home/ubuntu/chaosbf/output/trace'
+    output = 'trace'
     
     i = 2
     while i < len(sys.argv):
@@ -362,6 +390,7 @@ def main():
     
     # Generate visualizations
     print(f"\nGenerating visualizations...")
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
     cbf.plot_all(prefix=output)
     cbf.export_trace(f'{output}_data.csv')
     
