@@ -5,8 +5,7 @@ Lyapunov Divergence Estimation for ChaosBF
 Runs twin clones (A/B) with identical seeds + ε-perturbed RNG.
 Tracks divergence in behavioral descriptor space to estimate λ_lyapunov.
 
-This separates critical-stable (low λ_lyap) from critical-chaotic (high λ_lyap)
-elites, even when both have λ_target ≈ 1.
+Branch hit rate is reported separately from descriptor divergence.
 """
 
 import sys
@@ -100,26 +99,12 @@ class LyapunovEstimator:
         stats_A = clone_A.get_stats()
         stats_B = clone_B.get_stats()
         
-        # Extract descriptors
-        desc_A = np.array([
-            stats_A['lambda_dev'],
-            stats_A['info_per_energy'],
-            stats_A['entropy_slope'],
-            stats_A['volatility']
-        ])
-        
-        desc_B = np.array([
-            stats_B['lambda_dev'],
-            stats_B['info_per_energy'],
-            stats_B['entropy_slope'],
-            stats_B['volatility']
-        ])
-        
-        # Euclidean distance
-        divergence = float(np.linalg.norm(desc_A - desc_B))
-        
-        return divergence
-    
+        # Only compare the branch coordinate if both twins sampled it.
+        keys = ['info_per_energy', 'entropy_slope', 'volatility']
+        if stats_A['branch_count'] and stats_B['branch_count']:
+            keys.append('lambda_dev')
+        return float(np.linalg.norm([stats_A[k] - stats_B[k] for k in keys]))
+
     def estimate_lyapunov(
         self,
         genome: str,
@@ -219,8 +204,8 @@ class LyapunovEstimator:
             if is_edge_band:
                 print(f"  *** EDGE BAND: CI straddles zero ***")
             print(f"  Divergence: {divergence:.6f} ± {np.std(divergences):.6f}")
-            print(f"  λ_target (A): {stats_A['branching_factor']:.3f}")
-            print(f"  λ_target (B): {stats_B['branching_factor']:.3f}")
+            print(f"  Branch rate (A): {stats_A['branch_rate']}")
+            print(f"  Branch rate (B): {stats_B['branch_rate']}")
             print(f"  Volatility (A): {stats_A['volatility']:.4f}")
             print(f"  Volatility (B): {stats_B['volatility']:.4f}")
         
@@ -264,18 +249,18 @@ class LyapunovEstimator:
         """
         Plot (λ_target, λ_lyap) phase space.
         
-        This separates critical-stable from critical-chaotic elites.
+        Missing branch rates are masked.
         """
         import matplotlib.pyplot as plt
         import matplotlib
         matplotlib.use('Agg')
         
-        lambda_targets = [r['lambda_target_A'] for r in results]
+        lambda_targets = np.array([r['lambda_target_A'] for r in results], dtype=float)
         lambda_lyaps = [r['lambda_lyapunov'] for r in results]
         volatilities = [r['volatility_A'] for r in results]
         
         fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-        fig.suptitle('Lyapunov Analysis: Critical-Stable vs Critical-Chaotic', 
+        fig.suptitle('Branch rate and descriptor divergence',
                      fontsize=14, fontweight='bold')
         
         # λ_target vs λ_lyap
@@ -284,12 +269,10 @@ class LyapunovEstimator:
             c=volatilities, cmap='coolwarm',
             s=100, alpha=0.7, edgecolors='black'
         )
-        axes[0].axvline(x=1.0, color='black', linestyle='--', alpha=0.5, label='λ=1 (critical)')
         axes[0].axhline(y=0.0, color='gray', linestyle='--', alpha=0.5)
-        axes[0].set_xlabel('λ_target (Branching Factor)')
+        axes[0].set_xlabel('Branch hit rate')
         axes[0].set_ylabel('λ_lyapunov (Divergence Rate)')
         axes[0].set_title('Phase Space: Stability vs Chaos')
-        axes[0].legend()
         axes[0].grid(True, alpha=0.3)
         plt.colorbar(scatter1, ax=axes[0], label='Volatility')
         
@@ -303,7 +286,7 @@ class LyapunovEstimator:
         axes[1].set_ylabel('λ_lyapunov (Divergence Rate)')
         axes[1].set_title('Volatility vs Lyapunov Exponent')
         axes[1].grid(True, alpha=0.3)
-        plt.colorbar(scatter2, ax=axes[1], label='λ_target')
+        plt.colorbar(scatter2, ax=axes[1], label='Branch hit rate')
         
         plt.tight_layout()
         plt.savefig(output_path, dpi=150, bbox_inches='tight')
@@ -387,13 +370,6 @@ def main():
     print(f"Std λ_lyapunov: {np.std(lambda_lyaps):.6f}")
     print(f"\nDivergence range: [{min(divergences):.6f}, {max(divergences):.6f}]")
     print(f"Mean divergence: {np.mean(divergences):.6f}")
-    
-    # Classify elites
-    critical_stable = sum(1 for r in results if abs(r['lambda_target_A'] - 1.0) < 0.2 and r['lambda_lyapunov'] < 0.0)
-    critical_chaotic = sum(1 for r in results if abs(r['lambda_target_A'] - 1.0) < 0.2 and r['lambda_lyapunov'] > 0.0)
-    
-    print(f"\nCritical-stable elites (λ≈1, λ_lyap<0): {critical_stable}")
-    print(f"Critical-chaotic elites (λ≈1, λ_lyap>0): {critical_chaotic}")
 
 
 if __name__ == '__main__':

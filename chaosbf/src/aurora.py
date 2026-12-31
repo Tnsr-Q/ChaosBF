@@ -315,7 +315,7 @@ class AURORADescriptors:
             stats['energy'] / 200.0,  # Normalize by typical E0
             stats['temperature'],
             stats['entropy'] / 10.0,  # Normalize by typical max
-            stats['branching_factor'],
+            stats['branch_rate'] if stats['branch_count'] else -1.0,  # Missing feature
             stats['lambda_volatility'] * 10.0,  # Scale up small values
             stats['output_complexity'] / 100.0,
             stats['mutations'] / 100.0,

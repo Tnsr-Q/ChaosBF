@@ -9,11 +9,10 @@ and seeded experiments.
 import random
 import secrets
 import zlib
-from math import log2, exp
+from math import log2, exp, isfinite
 from typing import List, Optional, Dict, Sequence
-import sys
 import json
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, replace
 from collections import deque
 import numpy as np
 
@@ -80,8 +79,63 @@ def ema(value: float, prev_ema: float, alpha: float = 0.2) -> float:
     return alpha * value + (1 - alpha) * prev_ema
 
 
+@dataclass(frozen=True)
+class ControllerConfig:
+    """Validated, active settings for the branch hit rate controller."""
+    kp: float
+    ki: float
+    kd: float
+    gamma: float
+    anti_windup: bool
+    branch_target: float
+    integral_limit: float
+    pid_interval: int
+    var_target: float
+    var_alpha: float
+    T_min: float
+    T_max: float
+
+    def __post_init__(self):
+        for name, value in vars(self).items():
+            if not isfinite(value):
+                raise ValueError(f"{name} must be finite")
+        if not isinstance(self.anti_windup, bool):
+            raise ValueError("anti_windup must be a boolean")
+        if not isinstance(self.pid_interval, int) or self.pid_interval < 1:
+            raise ValueError("pid_interval must be a positive integer")
+        if not 0 <= self.branch_target <= 1 or self.integral_limit < 0:
+            raise ValueError("branch_target must be in [0, 1] and integral_limit nonnegative")
+        if not 0 <= self.var_alpha <= 1 or self.var_target < 0:
+            raise ValueError("var_alpha must be in [0, 1] and var_target nonnegative")
+        if self.T_min >= self.T_max:
+            raise ValueError("T_min must be less than T_max")
+        if self.ki < 0 and (self.gamma >= 0.4 or not self.anti_windup):
+            object.__setattr__(self, "ki", 0.0)
+
+
+def _controller_parameter(name):
+    """Route direct writes, including legacy gain aliases, through validation."""
+    return property(
+        lambda vm: getattr(vm._controller, name),
+        lambda vm, value: vm.configure_controller(**{name: value}),
+    )
+
+
 class ChaosBFv3:
     """A single v3 interpreter with its own tape, controller and random stream."""
+
+    kp = pid_kp = _controller_parameter("kp")
+    ki = pid_ki = _controller_parameter("ki")
+    kd = pid_kd = _controller_parameter("kd")
+    gamma = variance_shaping_gamma = _controller_parameter("gamma")
+    anti_windup = _controller_parameter("anti_windup")
+    branch_target = _controller_parameter("branch_target")
+    integral_limit = _controller_parameter("integral_limit")
+    pid_interval = _controller_parameter("pid_interval")
+    var_target = _controller_parameter("var_target")
+    var_alpha = _controller_parameter("var_alpha")
+    T_min = _controller_parameter("T_min")
+    T_max = _controller_parameter("T_max")
     
     def __init__(
         self,
@@ -125,6 +179,9 @@ class ChaosBFv3:
         verbose: bool = False,
         quiet: Optional[bool] = None,
         cost_policy: int = COST_POLICY,
+        anti_windup: bool = True,
+        branch_target: float = 0.60,
+        integral_limit: float = 10.0,
         mutation_radius: float = 0.1
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
@@ -162,10 +219,14 @@ class ChaosBFv3:
         self.G = []
         self.elite = []
         
-        # Criticality tracking with windowed estimator
+        # Each opening brace contributes exactly one trial, even on a miss.
+        if not isinstance(lambda_window, int) or lambda_window < 1:
+            raise ValueError("lambda_window must be a positive integer")
         self.lambda_window = lambda_window
         self.branch_children = deque(maxlen=lambda_window)
-        self.branch_parents = deque(maxlen=lambda_window)
+        self.branch_trials = 0
+        self.branch_hits = 0
+        self._last_pid_trial = 0
         self.lambda_history = deque(maxlen=lambda_window)
         
         # Local entropy cache
@@ -173,12 +234,14 @@ class ChaosBFv3:
         
         # PID controller state
         self.use_pid = use_pid
-        self.kp = kp
-        self.ki = ki
-        self.kd = kd
-        self.pid_interval = pid_interval
-        self.T_min = T_min
-        self.T_max = T_max
+        if not isfinite(T):
+            raise ValueError("T must be finite")
+        self._controller = ControllerConfig(
+            kp=kp, ki=ki, kd=kd, gamma=gamma, anti_windup=anti_windup,
+            branch_target=branch_target, integral_limit=integral_limit,
+            pid_interval=pid_interval, var_target=var_target, var_alpha=var_alpha,
+            T_min=T_min, T_max=T_max,
+        )
         self.pid_integral = 0.0
         self.pid_prev_error = 0.0
         self.pid_p = 0.0
@@ -187,10 +250,8 @@ class ChaosBFv3:
         
         # Variance shaping (dual-loop control)
         self.use_variance_shaping = use_variance_shaping
-        self.gamma = gamma
-        self.var_target = var_target
-        self.var_alpha = var_alpha
         self.var_ema = 0.0
+        self.pid_variance = 0.0
         
         # Retain the grammar settings for API compatibility. VM proposals
         # now always preserve structural instructions, even with the gate off.
@@ -238,15 +299,6 @@ class ChaosBFv3:
         self.dS_dt_ema = 0.0
         self.dK_dt_ema = 0.0
         self.entropy_slope_alpha = 0.2
-        
-        # Volatility tracking
-        self.lambda_volatility = 0.0
-        
-          # PID controller
-        self.pid_kp = 0.3
-        self.pid_ki = 0.05
-        self.pid_kd = 0.05
-        self._apply_controller_sanity_guard()
         
         # Energy window for descriptor computation
         self.E_window_start = E
@@ -491,7 +543,7 @@ class ChaosBFv3:
                 depth = max(0, depth - 1)
             cost += abs(self.deltaE(c, depth))
         return cost
-    
+
     def _tune_mutation_radius(self):
         """Update once per disjoint block of 100 gated decisions."""
         low, high = self.metropolis_target_acceptance
@@ -503,83 +555,69 @@ class ChaosBFv3:
         self.mutation_radius_updates += 1
         self._window_accepts = self._window_decisions = 0
 
-    def _apply_controller_sanity_guard(self):
-        """
-        Controller sanity guard: prevent negative ki with high gamma or no anti-windup.
-        
-        CMA-ES can find negative ki, but this causes integral windup issues
-        unless variance term gamma < 0.4 and anti-windup is active.
-        """
-        if self.pid_ki < 0:
-            if self.variance_shaping_gamma >= 0.4 or not self.use_variance_shaping:
-                # Unsafe: force ki to zero
-                import warnings
-                warnings.warn(
-                    f"Negative ki={self.pid_ki:.4f} with gamma={self.variance_shaping_gamma:.4f}. "
-                    f"Forcing ki=0 to prevent integral windup."
-                )
-                self.pid_ki = 0.0
-    
+    def configure_controller(self, **changes):
+        """Validate a set of changes atomically and bound any existing integral."""
+        self._controller = replace(self._controller, **changes)
+        self.pid_integral = max(-self.integral_limit, min(self.pid_integral, self.integral_limit))
+
     def free_energy(self) -> float:
         """Compute free energy F = E - T*S."""
         return self.E - self.T * self.S
-    
-    def branching_factor(self) -> float:
-        """Estimate branching factor using windowed ratio."""
-        if not self.branch_children or not self.branch_parents:
-            return 1.0
-        
-        total_children = sum(self.branch_children)
-        total_parents = sum(self.branch_parents) + 1e-6
-        
-        return total_children / total_parents
-    
+
+    def branching_factor(self) -> Optional[float]:
+        """Legacy name for the observed hit fraction in the latest branch trials."""
+        if not self.branch_children:
+            return None
+        return sum(self.branch_children) / len(self.branch_children)
+
+    def _branch_summary(self) -> str:
+        rate = self.branching_factor()
+        return "n/a (0 trials)" if rate is None else f"{rate:.3f} ({len(self.branch_children)} trials)"
+
     def lambda_volatility_estimate(self) -> float:
-        """Estimate volatility (std dev) of λ over window."""
+        """Standard deviation of the rates sampled by PID updates."""
         if len(self.lambda_history) < 2:
             return 0.0
-        
-        return float(np.std(list(self.lambda_history)))
-    
+        return float(np.std(self.lambda_history))
+
     def update_pid_controller(self):
-        """Update temperature using PID + variance shaping."""
-        if not self.use_pid:
+        """Apply one correction per fresh observation, skipping empty or stale windows."""
+        if not self.use_pid or self.branch_trials == self._last_pid_trial:
             return
-        
-        lambda_hat = self.branching_factor()
-        self.lambda_history.append(lambda_hat)
-        
-        # Fast PID on λ
-        error = lambda_hat - 1.0
+        rate = self.branching_factor()
+        if rate is None:
+            return
+        self._last_pid_trial = self.branch_trials
+        self.lambda_history.append(rate)
+
+        # Higher temperatures increase the probability of a hit.
+        error = self.branch_target - rate
         self.pid_p = self.kp * error
-        self.pid_integral += error
-        self.pid_i = self.ki * self.pid_integral
         self.pid_d = self.kd * (error - self.pid_prev_error)
-        
-        dT_pid = self.pid_p + self.pid_i + self.pid_d
-        
-        # Slow variance shaping
-        dT_var = 0.0
+        self.pid_variance = 0.0
         if self.use_variance_shaping:
-            # Update variance EMA
-            var_current = (lambda_hat - 1.0) ** 2
-            self.var_ema = ema(var_current, self.var_ema, self.var_alpha)
-            
-            # Variance shaping: target a little wiggle
-            var_error = self.var_target - self.var_ema
-            dT_var = self.gamma * var_error
-        
-        # Combined update
-        self.T += dT_pid + dT_var
-        self.T = max(self.T_min, min(self.T_max, self.T))
-        
+            self.var_ema = ema(error ** 2, self.var_ema, self.var_alpha)
+            self.pid_variance = self.gamma * (self.var_target - self.var_ema)
+
+        # Freeze only an integral increment that would deepen saturation.
+        # Using the change in the I term handles either sign of ki.
+        candidate = max(-self.integral_limit, min(self.integral_limit, self.pid_integral + error))
+        base = self.T + self.pid_p + self.pid_d + self.pid_variance
+        proposed = base + self.ki * candidate
+        increment = self.ki * (candidate - self.pid_integral)
+        pushes_outward = ((proposed > self.T_max and increment > 0) or
+                          (proposed < self.T_min and increment < 0))
+        if not self.anti_windup or not pushes_outward:
+            self.pid_integral = candidate
+        self.pid_i = self.ki * self.pid_integral
+        self.T = max(self.T_min, min(self.T_max, base + self.pid_i))
+
         self.pid_prev_error = error
         self.pid_updates += 1
-        
         if self.verbose:
-            print(f"PID: λ={lambda_hat:.3f}, var={self.var_ema:.4f}, "
-                  f"T={self.T:.3f} (dT_pid={dT_pid:.4f}, dT_var={dT_var:.4f})")
-    
+            print(f"PID: hit rate={self._branch_summary()}, target={self.branch_target:.3f}, "
+                  f"T={self.T:.3f}, variance correction={self.pid_variance:.4f}")
+
     def update_temporal_derivatives(self):
         """Update dS/dt and dK/dt with EMA smoothing."""
         current_K = K(self.O)
@@ -595,7 +633,7 @@ class ChaosBFv3:
         self.prev_S = self.S
         self.prev_K = current_K
     
-    def compute_descriptors(self) -> Dict[str, float]:
+    def compute_descriptors(self) -> Dict[str, Optional[float]]:
         """Read descriptors for the last completed tick without advancing the window."""
         # Complexity of current output
         K_output = K(self.O)
@@ -606,9 +644,9 @@ class ChaosBFv3:
         # Entropy slope (EMA-smoothed)
         entropy_slope = self.dS_dt_ema
         
-        # Lambda deviation
-        lambda_hat = self.branching_factor()
-        lambda_dev = abs(lambda_hat - 1.0)
+        # No deviation can be computed before the first trial.
+        rate = self.branching_factor()
+        lambda_dev = abs(rate - self.branch_target) if rate is not None else None
         
         # Volatility
         volatility = self.lambda_volatility_estimate()
@@ -725,20 +763,20 @@ class ChaosBFv3:
                 
         elif op == '{':
             p_branch = min(0.9, 0.3 + 0.4 * self.T)
-            if self.rng.random() < p_branch:
+            hit = int(self.rng.random() < p_branch)
+            if hit:
                 self.M[self.p] ^= 1
-                self.branch_children.append(1)
-            else:
-                self.branch_children.append(0)
-            self.branch_parents.append(1)
+            self.branch_children.append(hit)
+            self.branch_trials += 1
+            self.branch_hits += hit
             
         elif op == '}':
             pass
             
         elif op == '#' and not self.quiet:
             F = self.free_energy()
-            lam = self.branching_factor()
-            print(f"E={self.E:.1f} T={self.T:.2f} S={self.S:.2f} F={F:.2f} λ~{lam:.2f}")
+            print(f"E={self.E:.1f} T={self.T:.2f} S={self.S:.2f} F={F:.2f} "
+                  f"branch hit rate={self._branch_summary()}")
             
         elif op == '%':
             if not self.quiet:
@@ -808,8 +846,8 @@ class ChaosBFv3:
         print(f"  Temperature: {self.T:.2f}")
         print(f"  Entropy: {self.S:.2f}")
         print(f"  Free Energy: {self.free_energy():.2f}")
-        print(f"  Branching Factor: {self.branching_factor():.2f}")
-        print(f"  Lambda Volatility: {self.lambda_volatility_estimate():.4f}")
+        print(f"  Branch hit rate: {self._branch_summary()}")
+        print(f"  Branch rate volatility: {self.lambda_volatility_estimate():.4f}")
         print(f"  Steps: {self.steps_executed}")
         print(f"  Mutations: {self.mutations}")
         print(f"  Replications: {self.replications}")
@@ -827,6 +865,7 @@ class ChaosBFv3:
     def get_stats(self) -> dict:
         """Return current statistics."""
         descriptors = self.compute_descriptors()
+        rate = self.branching_factor()
         
         return {
             'seed': self.seed,
@@ -839,7 +878,12 @@ class ChaosBFv3:
             'temperature': self.T,
             'entropy': self.S,
             'free_energy': self.free_energy(),
-            'branching_factor': self.branching_factor(),
+            'branching_factor': rate,
+            'branch_rate': rate,
+            'branch_count': len(self.branch_children),
+            'branch_trials': self.branch_trials,
+            'branch_hits': self.branch_hits,
+            'branch_target': self.branch_target,
             'lambda_volatility': descriptors['volatility'],
             'steps': self.steps_executed,
             'mutations': self.mutations,
@@ -864,6 +908,8 @@ class ChaosBFv3:
             'pid_p': self.pid_p,
             'pid_i': self.pid_i,
             'pid_d': self.pid_d,
+            'pid_integral': self.pid_integral,
+            'pid_variance': self.pid_variance,
             'var_ema': self.var_ema,
             **descriptors
         }

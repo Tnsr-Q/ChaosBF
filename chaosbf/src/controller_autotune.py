@@ -3,9 +3,9 @@
 CMA-ES Controller Autotune for ChaosBF PID Gains
 
 Automatically tunes PID controller gains (kp, ki, kd) and variance shaping gain (γ)
-to optimize criticality control performance.
+to optimize branch hit rate control performance.
 
-Objective: Minimize deviation from λ = 1.0 while maintaining low volatility.
+Objective: Minimize deviation from the branch hit target while maintaining low volatility.
 """
 
 from chaosbf_v3 import ChaosBFv3
@@ -20,7 +20,7 @@ class PIDAutotuner:
     CMA-ES-based autotune for PID controller gains.
     
     Optimizes (kp, ki, kd, gamma) to minimize:
-        objective = |λ - 1.0| + 0.1 * volatility
+        objective = |hit rate - target| + 0.1 * volatility
     """
     
     def __init__(
@@ -95,18 +95,16 @@ class PIDAutotuner:
             verbose=False
         )
         
-        # Override PID gains
-        cbf.pid_kp = kp
-        cbf.pid_ki = ki
-        cbf.pid_kd = kd
-        cbf.variance_shaping_gamma = gamma
-        
+        cbf.configure_controller(kp=kp, ki=ki, kd=kd, gamma=gamma)
+
         # Run
         cbf.run(steps=self.steps_per_eval)
         
         # Compute objective
         stats = cbf.get_stats()
-        lambda_dev = abs(stats['branching_factor'] - 1.0)
+        if stats['lambda_dev'] is None:
+            raise ValueError("Cannot tune PID without branch trials")
+        lambda_dev = stats['lambda_dev']
         volatility = stats['volatility']
         
         # Objective: minimize deviation + small penalty for volatility

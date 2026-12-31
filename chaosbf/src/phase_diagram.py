@@ -4,14 +4,10 @@ Phase diagram analysis for ChaosBF v3.0.
 
 Grid sweep over (E0, T0) with heatmaps of:
 - Time to halt
-- Mean λ
+- Rolling branch hit rate
 - QD score
 - Replication count
 
-Identifies phase boundaries:
-- Subcritical (λ < 1)
-- Critical band (λ ≈ 1)
-- Supercritical blowup (λ > 1)
 """
 
 import sys
@@ -91,7 +87,7 @@ class PhaseDiagram:
                 
                 # Record metrics
                 time_to_halt[i, j] = stats['steps']
-                mean_lambda[i, j] = stats['branching_factor']
+                mean_lambda[i, j] = stats['branch_rate'] if stats['branch_count'] else np.nan
                 replication_count[i, j] = stats['replications']
                 final_complexity[i, j] = stats['output_complexity']
                 volatility[i, j] = stats['lambda_volatility']
@@ -100,14 +96,14 @@ class PhaseDiagram:
                 # Simple proxy: replications × complexity
                 qd_score[i, j] = stats['replications'] * stats['output_complexity']
                 
-                print(f"steps={stats['steps']}, λ={stats['branching_factor']:.3f}, "
+                print(f"steps={stats['steps']}, branch rate={stats['branch_rate']}, "
                       f"reps={stats['replications']}, K={stats['output_complexity']:.1f}")
         
         results = {
             'E_values': E_values.tolist(),
             'T_values': T_values.tolist(),
             'time_to_halt': time_to_halt.tolist(),
-            'mean_lambda': mean_lambda.tolist(),
+            'mean_lambda': np.where(np.isnan(mean_lambda), None, mean_lambda).tolist(),
             'qd_score': qd_score.tolist(),
             'replication_count': replication_count.tolist(),
             'final_complexity': final_complexity.tolist(),
@@ -151,14 +147,12 @@ class PhaseDiagram:
         axes[0, 0].set_title('Time to Halt (steps)')
         plt.colorbar(im1, ax=axes[0, 0])
         
-        # Mean lambda with critical line
-        im2 = axes[0, 1].imshow(mean_lambda, aspect='auto', origin='lower',
-                                extent=extent, cmap='RdYlGn_r', vmin=0.5, vmax=1.5)
-        axes[0, 1].contour(E_values, T_values, mean_lambda, levels=[1.0], 
-                          colors='black', linewidths=2)
+        # Observed branch frequency
+        im2 = axes[0, 1].imshow(np.asarray(mean_lambda, dtype=float), aspect='auto', origin='lower',
+                                extent=extent, cmap='RdYlGn_r', vmin=0, vmax=1)
         axes[0, 1].set_xlabel('Initial Energy (E₀)')
         axes[0, 1].set_ylabel('Initial Temperature (T₀)')
-        axes[0, 1].set_title('Mean Branching Factor (λ) - Critical Line at λ=1')
+        axes[0, 1].set_title('Branch hit rate')
         plt.colorbar(im2, ax=axes[0, 1])
         
         # QD score
@@ -199,50 +193,19 @@ class PhaseDiagram:
         plt.close()
     
     def identify_phase_boundaries(self) -> Dict:
-        """
-        Identify phase boundaries from phase diagram data.
-        
-        Returns:
-            Dictionary with boundary coordinates
-        """
+        """Summarize measured rates. Hit frequency alone cannot locate phase boundaries."""
         if not self.results:
-            print("No results available. Run sweep_phase_space first.")
             return {}
-        
-        mean_lambda = np.array(self.results['mean_lambda'])
-        E_values = np.array(self.results['E_values'])
-        T_values = np.array(self.results['T_values'])
-        
-        # Find critical band (0.9 < λ < 1.1)
-        critical_mask = (mean_lambda > 0.9) & (mean_lambda < 1.1)
-        
-        # Find subcritical region (λ < 0.9)
-        subcritical_mask = mean_lambda < 0.9
-        
-        # Find supercritical region (λ > 1.1)
-        supercritical_mask = mean_lambda > 1.1
-        
-        boundaries = {
-            'critical_band': {
-                'count': int(np.sum(critical_mask)),
-                'mean_lambda': float(np.mean(mean_lambda[critical_mask])) if np.any(critical_mask) else 0.0
-            },
-            'subcritical': {
-                'count': int(np.sum(subcritical_mask)),
-                'mean_lambda': float(np.mean(mean_lambda[subcritical_mask])) if np.any(subcritical_mask) else 0.0
-            },
-            'supercritical': {
-                'count': int(np.sum(supercritical_mask)),
-                'mean_lambda': float(np.mean(mean_lambda[supercritical_mask])) if np.any(supercritical_mask) else 0.0
-            }
+        rates = np.array(self.results['mean_lambda'], dtype=float)
+        measured = rates[np.isfinite(rates)]
+        summary = {
+            'observed': int(measured.size),
+            'missing': int(rates.size - measured.size),
+            'mean_hit_rate': float(measured.mean()) if measured.size else None,
         }
-        
-        print("\nPhase Boundaries:")
-        print(f"  Critical band (0.9 < λ < 1.1): {boundaries['critical_band']['count']} points")
-        print(f"  Subcritical (λ < 0.9): {boundaries['subcritical']['count']} points")
-        print(f"  Supercritical (λ > 1.1): {boundaries['supercritical']['count']} points")
-        
-        return boundaries
+        print("Branch rate summary", summary)
+        return summary
+
 
 
 def main():
