@@ -1,4 +1,5 @@
 """Controlled write fixtures for the opt-in window entropy policy."""
+import csv
 from math import isclose
 from pathlib import Path
 import sys
@@ -35,6 +36,29 @@ class WindowEntropy(unittest.TestCase):
         legacy.step()
         self.assertEqual(legacy.E, 196.5)
 
+    def test_shared_per_tick_fixture(self):
+        fixture = Path(__file__).parent / "fixtures" / "window_entropy.csv"
+        with fixture.open(newline="") as source:
+            cases = list(csv.DictReader(source))
+        for policy in (2, 3):
+            evidence = []
+            vm = ChaosBFv3("+ ,".replace(" ", ""), cost_policy=policy, E=200, T=1,
+                           tape_size=2, seed=0, use_pid=False, use_variance_shaping=False,
+                           observe_write=evidence.append)
+            for row in (case for case in cases if int(case["policy"]) == policy):
+                before = vm.E
+                learning = vm.learning_credit_total
+                vm.step()
+                self.assertEqual(len(evidence), int(row["step"]), "missing write observation")
+                write = evidence[-1]
+                self.assertAlmostEqual(write["adjustment"], float(row["adjustment"]), places=9)
+                if row["delta_entropy"]:
+                    self.assertAlmostEqual(write["delta_entropy"], float(row["delta_entropy"]), places=9)
+                self.assertAlmostEqual(vm.learning_credit_total - learning, float(row["learning"]), places=9)
+                residual = vm.E - before - float(row["base_cost"]) - write["adjustment"]
+                self.assertAlmostEqual(residual, float(row["residual"]), places=9)
+                self.assertAlmostEqual(vm.E, float(row["energy"]), places=9)
+
     def test_edges_wrap_noop_branch_and_inverse(self):
         for address in (0, 1):
             vm = self.vm('-.')
@@ -68,10 +92,12 @@ class WindowEntropy(unittest.TestCase):
         vm.T = 2
         vm.step()
         self.assertEqual(vm.write_energy_credit, 0.5)
-        vm = self.vm('+')
-        with patch.object(vm, 'write_cell', return_value=None):
-            vm.step()
-        self.assertNotEqual(vm.E, 198.5)
+        control = WindowEntropy('test_shared_per_tick_fixture')
+        result = unittest.TestResult()
+        with patch.object(ChaosBFv3, 'write_cell', return_value=None):
+            control.run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertFalse(result.errors)
 
     def test_grid_policy_roundtrip(self):
         for search in (ZoomGridMAPElites(seed=0, steps_per_eval=5, cost_policy=3),
