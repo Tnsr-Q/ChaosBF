@@ -134,7 +134,8 @@ def seeded_fixture(seed, external):
         'vm': vm.snapshot(), 'rng': vm.rng.getstate(),
         'features': X.tolist(), 'losses': model.ae.losses,
         'latent': model.compute_descriptors(vm),
-        'search': [(e.genome, e.fitness, e.descriptors.tolist()) for e in search.root.elites],
+        'search': [(node.champion.genome, node.champion.fitness, node.champion.descriptors.tolist())
+                   for node in search.leaves.values()],
         'mutation': search._mutate('+' * 30, rate=0.8),
         'emitters': [search.emitter_curriculum.get_emitter_type() for _ in range(10)],
         'parents': [router.select_parent(elites).genome for _ in range(10)],
@@ -167,12 +168,14 @@ class IsolatedStreams(unittest.TestCase):
         self.assertNotEqual(first[0]['rng'], first[1]['rng'])
         self.assertNotEqual(first[0]['features'], first[1]['features'])
 
-    def test_model_diagnostics_do_not_affect_training_or_global_rngs(self):
+    def test_reconstruction_training_is_seeded_and_rejects_contrastive_mode(self):
         py_state, np_state = random.getstate(), np.random.get_state()
         models = [TinyAutoencoder(3, seed=0) for _ in range(2)]
         X = np.arange(24).reshape(8, 3) / 24
-        for model, report_loss in zip(models, (False, True)):
-            model.fit(X, epochs=3, batch_size=2, verbose=False, use_contrastive=report_loss)
+        with self.assertRaisesRegex(ValueError, 'Contrastive training'):
+            models[0].fit(X, use_contrastive=True)
+        for model in models:
+            model.fit(X, epochs=3, batch_size=2, verbose=False)
         np.testing.assert_array_equal(models[0].encode(X), models[1].encode(X))
         self.assertEqual(py_state, random.getstate())
         np.testing.assert_equal(np_state, np.random.get_state())

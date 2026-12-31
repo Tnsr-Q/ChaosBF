@@ -136,9 +136,36 @@ Paths in this section are relative to [chaosbf/](chaosbf/).
 - The saved validation report contains placeholders. The broader
   [Phase 1 verification suite](https://github.com/Tnsr-Q/ChaosBF/issues/23)
   remains open.
-- `src/zoom_grid_map_elites.py` uses built-in founders and defaults to an
-  absolute output path. Requested iterations can exceed actual offspring
-  evaluations. [Budget handling is tracked in #19](https://github.com/Tnsr-Q/ChaosBF/issues/19).
+## Adaptive MAP-Elites
+
+Run four built-in founders followed by 300 offspring, with up to 60 VM ticks each.
+
+```sh
+python chaosbf/src/zoom_grid_map_elites.py --iterations 300 --steps 60 --seed 42
+```
+
+The default grid indexes four VM measurements.
+
+| Axis | Coordinate |
+| --- | --- |
+| Branch target error | (Branch hit rate − target) / 0.3, or −2.5 when no branch trials were observed |
+| Information per energy | 2 × information per energy − 1 |
+| Entropy slope | 2 × measured entropy slope |
+| Volatility | 10 × measured volatility |
+
+Use `--n-dims 6 --model path/to/model.npz` to append both AURORA coordinates.
+The model needs the companion `_metadata.json` file produced by
+`chaosbf/src/aurora.py`, which trains on reconstruction loss. The search
+uses a frozen copy of the trained encoder. Each axis uses fixed bounds of
+−3 to 3 for indexing. The JSON export retains the original coordinates.
+
+Each occupied leaf keeps its history and a single champion. Equal scores
+favor the earlier evaluation. The export separates occupied coarse bins,
+occupied adaptive leaves, logical capacities, subdivisions, VM ticks and
+evaluation counts. Goal-aware selection uses fixed latent bins in 6D and
+fixed manual coarse bins in 4D. The curriculum uses first visits to those
+regions in each 100-offspring window. A positive offspring budget requires
+a founder or an existing champion.
 
 ## Roadmap
 
