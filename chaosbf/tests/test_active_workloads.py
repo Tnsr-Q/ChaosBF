@@ -30,6 +30,10 @@ class ActiveWorkloads(unittest.TestCase):
         self.assertGreater(sum(changed for _, _, changed in observations), 0)
         self.assertTrue(any(size > 1 for size, _, _ in observations))
         self.assertEqual(len(observations), vm.metropolis_accepts + vm.metropolis_rejects)
+        ungated = ChaosBFv3("*" * 100, E=10000, T=0.5, seed=200, use_metropolis=False)
+        ungated.run(2000)
+        self.assertEqual(ungated.metropolis_rejects, 0)
+        self.assertEqual(ungated.mutation_radius_updates, 0)
 
     def test_minimal_inactive_controller(self):
         protocol = json.loads(PROTOCOL.read_text())
