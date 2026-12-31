@@ -65,6 +65,7 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     selected(0)
     assert cursor() == len(events)
 
+    activate("previous")
     activate("last")
     parent = events[last]["parent_id"]
     while parent is not None:
@@ -75,9 +76,13 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     activate("best")
     best = max(range(len(events)), key=lambda id: events[id]["fitness"])
     selected(best)
-    expect(page.locator("#tape")).to_contain_text("00")
     vm = recording["observations"][best]["vm"]
-    pointer_byte = dict(vm["tape"]).get(vm["pointer"], 0)
+    tape = dict(vm["tape"])
+    start = vm["pointer"] // 32 * 32
+    expected_bytes = [f"{tape.get(address, 0):02X}"
+                      for address in range(start, min(vm["tape_size"], start + 32))]
+    expect(page.locator(".byte")).to_have_text(expected_bytes)
+    pointer_byte = tape.get(vm["pointer"], 0)
     expect(page.locator(".byte.pointer")).to_have_text(f"{pointer_byte:02X}")
     activate("tape-next" if (vm["pointer"] // 32 + 1) * 32 < vm["tape_size"] else "tape-prev")
     activate("tape-pointer")
