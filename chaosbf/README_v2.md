@@ -24,7 +24,7 @@ This version represents a major overhaul, focusing on scientific rigor and advan
 
 - **Systematic Experiment Protocols:** A dedicated experiment runner (`src/experiments.py`) allows for systematic analysis, including criticality sweeps, energy-budget ablations, and operator-knockout studies.
 
-- **Invariant-Based Testing:** A new test suite (`tests/test_invariants.py`) uses property-based testing to validate thermodynamic invariants and system properties, ensuring the implementation adheres to its formal specification.
+- **Invariant-Based Testing:** The [historical invariant checker](archive/legacy_py/invariant_checker_v2.py) contains the original v2 invariant experiments.
 
 ## Project Structure
 
@@ -35,8 +35,8 @@ This version represents a major overhaul, focusing on scientific rigor and advan
 │   ├── map_elites.py        # MAP-Elites implementation
 │   ├── experiments.py       # Experiment protocols
 │   └── cli.py               # Enhanced CLI with logging
-├── tests/
-│   └── test_invariants.py   # Property-based invariant tests
+├── archive/legacy_py/
+│   └── invariant_checker_v2.py  # Historical invariant checks
 ├── docs/
 │   ├── specification_v2.md  # Formal specification for v2.0
 │   └── research_protocols.md# Research protocols and experiment guide

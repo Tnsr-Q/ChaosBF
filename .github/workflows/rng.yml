@@ -1,4 +1,4 @@
-name: Rust and WASM sampling
+name: Rust and WASM runtime
 
 on: [push, pull_request]
 
@@ -11,19 +11,34 @@ jobs:
     defaults:
       run:
         working-directory: chaosbf_wasm
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Check toolchain and native results
+      - name: Record revision and toolchain
         run: |
-          git rev-parse HEAD
-          rustc --version
-          cargo --version
-          node --version
-          RUST_MIN_STACK=16777216 cargo test --release
-      - name: Verify rebuilt and shipped modules against the same seed table
+          mkdir -p "$RUNNER_TEMP/phase1-wasm"
+          {
+            git rev-parse HEAD
+            rustc --version
+            cargo --version
+            node --version
+          } | tee "$RUNNER_TEMP/phase1-wasm/environment.txt"
+      - name: Run native Rust tests
+        run: RUST_MIN_STACK=16777216 cargo test --release 2>&1 | tee "$RUNNER_TEMP/phase1-wasm/rust.log"
+      - name: Verify rebuilt and shipped modules in Node
         run: |
-          cargo build --release --target wasm32-unknown-unknown
-          node tests/check-wasm.mjs
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --target wasm32-unknown-unknown 2>&1 | tee "$RUNNER_TEMP/phase1-wasm/build.log"
+          node tests/check-wasm.mjs 2>&1 | tee "$RUNNER_TEMP/phase1-wasm/node.log"
+      - name: Publish Rust and WASM evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase1-rust-wasm
+          path: ${{ runner.temp }}/phase1-wasm/
+          if-no-files-found: error

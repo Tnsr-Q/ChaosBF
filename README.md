@@ -101,16 +101,15 @@ PY
 
 ### Checking Python v3 behavior
 
-Run the focused fixtures from the repository root with the environment active.
+Run from the repository root with the Python requirements installed.
 
 ```sh
-python chaosbf/tests/validation_suite.py --verbose
-(cd chaosbf/tests && python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures)
+python3 chaosbf/tests/validation_suite.py --verbose --output results/phase1-python.json
+python3 chaosbf/tests/negative_controls.py --output results/phase1-controls.json
 ```
 
-The first command prints JSON for the entropy, learning, branch and mutation
-fixtures. It excludes AURORA coverage and Lyapunov analysis. The
-[batch execution guide](chaosbf/docs/v3_measurements.md) covers seeded runs.
+The [Phase 1 validation guide](chaosbf/docs/phase1_validation.md) describes the
+required checks, CLI exit codes, separate Rust and WASM job, and CI artifacts.
 
 ## Experimental browser demo
 
@@ -126,13 +125,10 @@ Native tests alone cannot verify a shipped binary or browser behavior.
 
 Paths in this section are relative to [chaosbf/](chaosbf/).
 
-- `src/cli.py`, `src/experiments.py` and `tests/test_invariants.py` import
-  the archived v2 interpreter. `src/visualize.py` and `tests/test_chaosbf.py`
+- `src/cli.py` and `src/experiments.py` import the archived v2 interpreter. `src/visualize.py` and `tests/test_chaosbf.py`
   target the older `chaosbf.py`. `examples/seed_programs.py` and
   `quickstart.sh` rely on a machine-specific source path.
-- The saved validation report contains placeholders. The broader
-  [Phase 1 verification suite](https://github.com/Tnsr-Q/ChaosBF/issues/23)
-  remains open.
+
 ## MAP-Elites archives
 
 Both Python grids export versioned run history. See the [grid migration guide](chaosbf/docs/grid_contracts.md)
@@ -192,7 +188,7 @@ a founder or an existing champion.
 
 ## Historical results and evidence policy
 
-The [saved validation report](chaosbf/output/validation_results.json) records
+The [saved validation report](chaosbf/archive/validation/phase1-pre-audit.json) records
 **4 passes out of 6**. Two passes use placeholders for Metropolis acceptance
 and AURORA coverage. Learning credit and Lyapunov edge-band checks failed.
 The PID check had no branch trials. The previously cited **63/64** came from

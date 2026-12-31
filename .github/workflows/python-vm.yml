@@ -1,23 +1,77 @@
-name: Python v3 VM
+name: Phase 1 Python v3
 
 on: [push, pull_request]
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   vm:
     runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - name: Check the VM and measured fixtures
-        working-directory: chaosbf/tests
+      - name: Run required Phase 1 checks
+        run: python3 chaosbf/tests/validation_suite.py --verbose --output "$RUNNER_TEMP/phase1-python/validation.json"
+      - name: Verify the six negative controls
+        if: always()
+        run: python3 chaosbf/tests/negative_controls.py --output "$RUNNER_TEMP/phase1-python/negative-controls.json"
+      - name: Compare the seeded PID trace
+        if: always()
         run: |
-          python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures test_zoom_grid test_grid_contracts
-          python validation_suite.py --verbose
-          python pid_trace.py | diff -u ../docs/pid_trace.csv -
+          mkdir -p "$RUNNER_TEMP/phase1-python"
+          python3 chaosbf/tests/pid_trace.py | tee "$RUNNER_TEMP/phase1-python/pid-trace.csv" | diff -u chaosbf/docs/pid_trace.csv -
+      - name: Publish Python validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase1-python-validation
+          path: ${{ runner.temp }}/phase1-python/
+          if-no-files-found: error
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Run 300 seeded offspring from outside the checkout
+        run: |
+          mkdir -p "$RUNNER_TEMP/phase1-smoke"
+          git rev-parse HEAD > "$RUNNER_TEMP/phase1-smoke/revision.txt"
+          cd "$RUNNER_TEMP/phase1-smoke"
+          python3 "$GITHUB_WORKSPACE/chaosbf/src/zoom_grid_map_elites.py" --iterations 300 --steps 60 --seed 42 --output smoke 2>&1 | tee smoke.log
+          PYTHONPATH="$GITHUB_WORKSPACE/chaosbf/src" python3 - <<'PY'
+          from grid_archive import read_archive
+
+          data = read_archive("smoke_grid.json").data
+          assert data["config"]["seed"] == 42
+          assert data["stats"]["evaluations"] == 304
+          assert data["stats"]["offspring_evaluations"] == 300
+          assert len(data["schedule_updates"]) == 3
+          PY
+      - name: Publish the raw smoke archive
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase1-python-smoke
+          path: ${{ runner.temp }}/phase1-smoke/
+          if-no-files-found: error

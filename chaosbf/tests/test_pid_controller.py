@@ -21,7 +21,7 @@ class ControllerTests(unittest.TestCase):
             for enabled in (True, False):
                 vm = controller(ki=-0.5, gamma=gamma, anti_windup=enabled)
                 expected = -0.5 if enabled and gamma < 0.4 else 0
-                self.assertEqual(vm.ki, expected)
+                self.assertEqual(vm.ki, expected, "active integral gain guard")
                 vm.step()
                 self.assertAlmostEqual(vm.pid_i, 0.6 * expected)
                 self.assertAlmostEqual(vm.T, 0.5 + 0.06 + 0.03 + vm.pid_i)

@@ -105,7 +105,8 @@ class GridRefinement(unittest.TestCase):
             path = str(Path(tmp) / 'model.npz')
             model.save(path)
             loaded = ZoomGridMAPElites(n_dims=6, model_path=path, seed=0, steps_per_eval=60)
-            np.testing.assert_array_equal(loaded.evaluate(FOUNDERS[1])[1][-2:], expected)
+            np.testing.assert_array_equal(loaded.evaluate(FOUNDERS[1])[1][-2:], expected,
+                                          err_msg="frozen coordinates match direct encoder inference")
             with self.assertRaises(OSError):
                 ZoomGridMAPElites(n_dims=6, model_path=str(Path(tmp) / 'missing.npz'))
         model.ae.b_enc2[:] = 1e10
@@ -146,7 +147,7 @@ class OffspringSelection(unittest.TestCase):
                 export = run(seed, 7)
                 self.assertEqual(export, run(seed, 8))
                 data = json.loads(export)
-                self.assertEqual(data['stats']['evaluations'], 304)
+                self.assertEqual(data['stats']['evaluations'], 304, 'every requested offspring is evaluated')
                 self.assertEqual(len(data['schedule_updates']), 3)
                 self.assertEqual(data['config']['goal_region_mode'], 'manual_coarse_fallback')
                 records = data['evaluations']
@@ -184,7 +185,7 @@ class OffspringSelection(unittest.TestCase):
             (0.01, 'early', (0.4, 0.4, 0.2)),
         ]:
             curriculum.update(discovery)
-            self.assertEqual(curriculum.current_schedule, schedule)
+            self.assertEqual(curriculum.current_schedule, schedule, 'curriculum transitions on discovery rate')
             self.assertEqual(tuple(curriculum.schedules[schedule].values()), mix)
 
         search = ZoomGridMAPElites(seed=0, initial_bins=10, occupancy_threshold=2)
