@@ -1,0 +1,61 @@
+name: Lineage Observatory
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt playwright==1.62.0
+      - name: Check replay contracts
+        run: python3 -m unittest discover -s chaosbf/tests -p test_lineage_observatory.py
+      - name: Regenerate the reference run and build its offline replay
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/observatory"
+          git rev-parse HEAD > "$RUNNER_TEMP/observatory/revision.txt"
+          cd "$RUNNER_TEMP/observatory"
+          replay="$GITHUB_WORKSPACE/chaosbf/src/lineage_observatory.py"
+          python3 "$replay" record --output reference.json | tee record.log
+          python3 "$replay" record --output repeated.json
+          cmp reference.json repeated.json
+          rm repeated.json
+          python3 - <<'PY'
+          import json
+          with open("reference.json") as source:
+              data = json.load(source)
+          assert len(data["archive"]["evaluations"]) == len(data["observations"]) == 1804
+          assert data["archive"]["stats"]["offspring_evaluations"] == 1800
+          PY
+          python3 "$replay" record --seed 7 --offspring 24 --steps 60 --output second.json
+          python3 "$replay" build reference.json --output observatory.html
+      - name: Install browser engines
+        run: python -m playwright install --with-deps chromium webkit
+      - name: Exercise the offline replay in desktop Chromium
+        run: |
+          out="$RUNNER_TEMP/observatory"
+          python3 chaosbf/tests/check_observatory_browser.py --browser chromium --html "$out/observatory.html" --recording "$out/reference.json" --secondary "$out/second.json" --output "$out/visual"
+      - name: Exercise the offline replay with a touch-enabled iPhone profile in WebKit
+        if: ${{ !cancelled() }}
+        run: |
+          out="$RUNNER_TEMP/observatory"
+          python3 chaosbf/tests/check_observatory_browser.py --browser webkit --html "$out/observatory.html" --recording "$out/reference.json" --secondary "$out/second.json" --output "$out/visual"
+      - name: Publish the offline HTML, raw recording and browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineage-observatory
+          path: ${{ runner.temp }}/observatory/
+          if-no-files-found: error

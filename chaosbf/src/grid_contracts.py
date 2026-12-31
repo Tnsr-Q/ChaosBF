@@ -34,11 +34,12 @@ def champion_order(record: Elite) -> tuple[float, int]:
     return (-record.fitness, record.evaluation_id)
 
 
-def evaluate_genome(genome, energy, temperature, seed, steps, model):
+def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
+                    use_metropolis=False, observe_vm=None):
     vm = ChaosBFv3(
         genome, E=energy, T=temperature, seed=seed, use_pid=True,
         use_variance_shaping=True, grammar_aware=True, verbose=False,
-        cost_policy=COST_POLICY,
+        cost_policy=COST_POLICY, use_metropolis=use_metropolis,
     )
     vm.run(steps=steps)
     stats = vm.get_stats()
@@ -51,16 +52,19 @@ def evaluate_genome(genome, energy, temperature, seed, steps, model):
     ]
     if model is not None:
         axes.extend(model.compute_descriptors(vm))
+    if observe_vm is not None:
+        observe_vm(vm, stats)
     return fitness, np.array(axes), stats['steps']
 
 
-def evaluation_contract(model):
+def evaluation_contract(model, *, use_metropolis=False):
     return {
         'fitness_version': FITNESS_VERSION,
         'feature_version': GRID_FEATURE_VERSION,
         'cost_policy': COST_POLICY,
         'model': model.reference() if model is not None else None,
-        'vm_options': {'use_pid': True, 'use_variance_shaping': True, 'grammar_aware': True},
+        'vm_options': {'use_pid': True, 'use_variance_shaping': True, 'grammar_aware': True,
+                       'use_metropolis': use_metropolis},
     }
 
 

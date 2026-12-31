@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Lineage Observatory · ChaosBF</title>
+  <style>/* STYLES */</style>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div>
+        <p class="wordmark"><span aria-hidden="true">✳</span> CHAOSBF / ARCHIVE</p>
+        <h1>Lineage Observatory</h1>
+        <p class="subtitle">Replay a recorded population, one evaluation at a time.</p>
+      </div>
+      <div class="file-actions">
+        <label class="button file-button">Open recording<input id="open" type="file" accept=".json,application/json"></label>
+        <button id="download">Download JSON <span aria-hidden="true">↓</span></button>
+      </div>
+    </header>
+
+    <div class="summary" aria-label="Recording summary">
+      <div><span>Evaluations</span><strong id="total">—</strong></div>
+      <div><span>Founders</span><strong id="families">—</strong></div>
+      <div><span>VM ticks</span><strong id="ticks">—</strong></div>
+      <div><span>Final champions</span><strong id="champions">—</strong></div>
+      <div><span>Run seed</span><strong id="seed">—</strong></div>
+    </div>
+    <p id="notice" role="status" hidden></p>
+
+    <div class="workspace">
+      <section class="plot-panel" aria-labelledby="plot-title">
+        <header class="panel-head">
+          <div><p class="label">Recorded replay</p><h2 id="plot-title">Archive lineage</h2></div>
+          <div class="group" aria-label="View">
+            <button id="lineage-view" aria-pressed="true">Lineage</button>
+            <button id="fitness-view" aria-pressed="false">Fitness</button>
+          </div>
+        </header>
+        <div class="stage">
+          <canvas id="plot" tabindex="0" aria-label="Recorded evaluation plot" aria-describedby="plot-help"></canvas>
+          <div class="plot-tools" aria-label="Plot controls">
+            <button id="zoom-in" aria-label="Zoom in">+</button>
+            <button id="zoom-out" aria-label="Zoom out">−</button>
+            <button id="reset" aria-label="Reset plot position">Fit</button>
+          </div>
+        </div>
+
+        <div class="legend" id="plot-help">
+          <span><b class="dot" aria-hidden="true"></b> Evaluation</span>
+          <span><b class="halo" aria-hidden="true"></b> Champion on admission</span>
+          <span><b class="diamond" aria-hidden="true"></b> Final occupant</span>
+        </div>
+        <div id="family-filter" class="family-filter" aria-label="Founder family filters"></div>
+
+        <div class="transport">
+          <div class="transport-row">
+            <button id="play" class="primary">Play</button>
+            <button id="first" aria-label="First event">First</button>
+            <button id="previous" aria-label="Previous event">‹</button>
+            <button id="next" aria-label="Next event">›</button>
+            <button id="last" aria-label="Last event">Last</button>
+            <label class="speed">Speed
+              <select id="speed"><option value="5">5 / sec</option><option value="30" selected>30 / sec</option><option value="120">120 / sec</option></select>
+            </label>
+          </div>
+          <label class="scrubber" for="timeline"><span>Event <output id="cursor" for="timeline">—</output></span><input id="timeline" type="range" min="1" max="1" value="1"></label>
+        </div>
+      </section>
+
+      <aside class="inspector" aria-labelledby="event-heading">
+        <header class="panel-head">
+          <div><p class="label">Selected evaluation</p><h2 id="event-heading">—</h2></div>
+          <button id="best">Best so far</button>
+        </header>
+        <div class="inspect-body">
+          <p id="event-state" class="event-state"></p>
+          <dl class="measurements">
+            <div><dt>Fitness</dt><dd id="fitness">—</dd></div>
+            <div><dt>VM ticks</dt><dd id="event-ticks">—</dd></div>
+            <div><dt>Banked copies</dt><dd id="copies">—</dd></div>
+            <div><dt>Branch hits / trials</dt><dd id="branches">—</dd></div>
+          </dl>
+          <div class="ancestry">
+            <button id="parent" disabled>Go to parent</button>
+            <span id="parent-detail"></span>
+          </div>
+
+          <section class="inspect-section">
+            <h3>Source vs. parent</h3>
+            <p id="diff-detail" class="muted"></p>
+            <code id="parent-source" class="source"></code>
+            <code id="source" class="source"></code>
+            <details><summary>Final VM program</summary><code id="final-source" class="source"></code></details>
+          </section>
+
+          <section class="inspect-section">
+            <h3>Final tape bytes</h3>
+            <p id="tape-label" class="muted"></p>
+            <div id="tape" class="tape" aria-describedby="tape-label"></div>
+            <div class="tape-actions">
+              <button id="tape-prev" aria-label="Previous tape page">‹</button>
+              <button id="tape-pointer">Pointer</button>
+              <button id="tape-next" aria-label="Next tape page">›</button>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <details class="guide">
+      <summary>Field guide <span>Layout, timing and measurements</span></summary>
+      <div class="guide-grid">
+        <section><h3>Lineage &amp; fitness</h3><p>Each point is one evaluated program. Lines connect offspring to the archive champion selected as their parent. The radial layout groups the full recorded tree by founder, even when you scrub to an earlier event. Distance from the center follows evaluation order. Fitness view uses the same events on score and order axes.</p></section>
+        <section><h3>Read the timeline</h3><p>Playback compresses time to a fixed number of evaluations per second. VM ticks count executed instructions. Select a point or use the scrubber. Drag or pinch the plot, and use the zoom buttons or wheel. With the plot focused, use ← or → to step and + or − to zoom.</p></section>
+        <section><h3>Interpret the measurements</h3><p>A champion on admission won its cell at insertion. A final occupant held a cell at the end, after replacements and splits. Banked copies are in-VM events. They do not count as separately evaluated offspring. Branch rate without trials, Lyapunov divergence and learned coordinates are unavailable in this recording contract.</p></section>
+      </div>
+      <p id="provenance" class="muted"></p>
+    </details>
+  </main>
+  <script id="embedded" type="application/json">/* RECORDING */</script>
+  <script>/* SCRIPT */</script>
+</body>
+</html>
