@@ -2,42 +2,24 @@
 """Sparse, coarse-to-fine MAP-Elites with lossless refinement."""
 
 from dataclasses import dataclass, field
-import json
-from pathlib import Path
 from typing import Dict, Optional
 from zipfile import BadZipFile
 
 import numpy as np
 
 from aurora import AURORADescriptors
-from chaosbf_v3 import ChaosBFv3, MUTATION_CHOICES
+from chaosbf_v3 import MUTATION_CHOICES
+from grid_archive import ARCHIVE_VERSION, write_archive
+from grid_contracts import (
+    LATENT_AXES, MANUAL_AXES, Elite, champion_order, evaluate_genome, evaluation_contract,
+)
 from rng_streams import Stream
 
 
-MANUAL_AXES = ('branch_target_error', 'info_per_energy', 'entropy_slope', 'volatility')
 SCHEDULE_WINDOW = 100
 # The first tuple is the full coarse coordinate. Each subsequent tuple gives
 # the lower/upper half on every axis at that subdivision.
 CellPath = tuple[tuple[int, ...], ...]
-
-
-@dataclass(frozen=True)
-class Elite:
-    """An evaluation record, including runs that never became champions."""
-
-    genome: str
-    fitness: float
-    descriptors: np.ndarray
-    evaluation_id: int
-    parent_id: Optional[int]
-    family: int
-    emitter: str
-    schedule_window: Optional[int]
-    vm_ticks: int
-
-
-def champion_order(record: Elite) -> tuple[float, int]:
-    return (-record.fitness, record.evaluation_id)
 
 
 @dataclass
@@ -163,22 +145,7 @@ class ZoomGridMAPElites:
         self._window_discoveries = 0
 
     def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
-        vm = ChaosBFv3(
-            genome, E=E, T=T, seed=self.seed, use_pid=True,
-            use_variance_shaping=True, grammar_aware=True, verbose=False
-        )
-        vm.run(steps=self.steps_per_eval)
-        stats = vm.get_stats()
-        fitness = stats['info_per_energy']
-        axes = [
-            (stats['branch_rate'] - stats['branch_target']) / 0.3 if stats['branch_count'] else -2.5,
-            fitness * 2 - 1,
-            stats['entropy_slope'] * 2,
-            stats['volatility'] * 10,
-        ]
-        if self._model is not None:
-            axes.extend(self._model.compute_descriptors(vm))
-        return fitness, np.array(axes), stats['steps']
+        return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model)
 
     def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> tuple[float, np.ndarray]:
         """Measure a genome without adding an evaluation to the archive."""
@@ -251,7 +218,7 @@ class ZoomGridMAPElites:
             genome, float(fitness), descriptors, self.evaluations,
             parent.evaluation_id if parent is not None else None,
             parent.family if parent is not None else self.evaluations,
-            emitter, schedule_window, ticks,
+            emitter, schedule_window, ticks, float(E), float(T),
         )
 
         if path not in self.leaves:
@@ -351,10 +318,12 @@ class ZoomGridMAPElites:
                          key=lambda record: record.evaluation_id)
         coarse_capacity = self.initial_bins ** self.n_dims
         data = {
-            'schema_version': 2,
+            'schema_version': ARCHIVE_VERSION,
+            'runner': 'zoom_grid',
+            'contract': evaluation_contract(self._model),
             'config': {
                 'n_dims': self.n_dims,
-                'axes': list(MANUAL_AXES) + (['aurora_1', 'aurora_2'] if self._model else []),
+                'axes': list(MANUAL_AXES + (LATENT_AXES if self._model else ())),
                 'axis_bounds': [float(self.axis_edges[0]), float(self.axis_edges[-1])],
                 'initial_bins': self.initial_bins,
                 'max_depth': self.max_depth,
@@ -395,14 +364,9 @@ class ZoomGridMAPElites:
                 }
                 for path, leaf in sorted(self.leaves.items())
             ],
-            'evaluations': [
-                {**vars(record), 'descriptors': record.descriptors.tolist()} for record in records
-            ],
+            'evaluations': [record.to_dict() for record in records],
         }
-        output = Path(filepath)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open('w') as f:
-            json.dump(data, f, indent=2, allow_nan=False)
+        write_archive(filepath, data)
 
 
 def main():

@@ -13,7 +13,17 @@ from chaosbf_v3 import ChaosBFv3
 from copy import copy, deepcopy
 import numpy as np
 from typing import List, Tuple, Dict, Optional
+import hashlib
 import json
+from pathlib import Path
+
+
+MODEL_VERSION = 1
+STATE_FEATURE_ORDER = (
+    "energy", "temperature", "entropy", "branch_rate", "lambda_volatility",
+    "output_complexity", "mutations", "replications", "dS_dt_ema", "dK_dt_ema",
+)
+WEIGHTS = ("W_enc1", "b_enc1", "W_enc2", "b_enc2", "W_dec1", "b_dec1", "W_dec2", "b_dec2")
 
 
 class TinyAutoencoder:
@@ -173,10 +183,7 @@ class TinyAutoencoder:
         if not isinstance(archive, np.lib.npyio.NpzFile):
             raise ValueError("Expected an AURORA .npz weight archive.")
         with archive as data:
-            weights = {name: data[name] for name in (
-                'W_enc1', 'b_enc1', 'W_enc2', 'b_enc2',
-                'W_dec1', 'b_dec1', 'W_dec2', 'b_dec2'
-            )}
+            weights = {name: data[name] for name in WEIGHTS}
             losses = data['losses']
         input_dim, hidden_dim = weights['W_enc1'].shape
         latent_dim = weights['b_enc2'].size
@@ -322,6 +329,8 @@ class AURORADescriptors:
         """Train the autoencoder on genome data."""
         if use_contrastive:
             raise ValueError("Contrastive training is unsupported until Phase 2.")
+        if epochs < 1 or batch_size < 1 or not genomes:
+            raise ValueError("Training requires genomes, positive epochs and a positive batch size.")
         # Collect training data
         X = self.collect_training_data(genomes, E, T, steps, verbose)
         
@@ -352,6 +361,9 @@ class AURORADescriptors:
         features = self.extract_features(cbf)
         latent = self.ae.encode(features.reshape(1, -1))
         
+        if not np.isfinite(latent).all():
+            raise ValueError("AURORA produced nonfinite latent coordinates.")
+
         # Track for coverage analysis
         if track_coverage:
             self.latent_samples.append(latent[0].copy())
@@ -453,45 +465,76 @@ class AURORADescriptors:
         print(f"Saved latent coverage plot to {output_path}")
         plt.close()
     
-    def save(self, filepath: str):
-        """Save AURORA system."""
-        self.ae.save(filepath)
-        
-        # Save metadata
+    def reference(self):
+        """Identify the weights and the exact preprocessing used for inference."""
         metadata = {
+            'version': MODEL_VERSION,
             'trace_length': self.trace_length,
             'state_features': self.state_features,
+            'input_dim': self.input_dim,
+            'hidden_dim': self.ae.hidden_dim,
             'latent_dim': self.latent_dim,
-            'is_trained': self.is_trained
+            'is_trained': self.is_trained,
+            'training': 'reconstruction',
+            'architecture': 'dense_relu_dense',
+            'feature_order': ['output_tail_bytes', *STATE_FEATURE_ORDER],
+            'transform': 'aurora_raw_v1',
         }
-        
-        with open(filepath.replace('.npz', '_metadata.json'), 'w') as f:
-            json.dump(metadata, f, indent=2)
-    
+        digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
+        for name in WEIGHTS:
+            weight = np.asarray(getattr(self.ae, name))
+            canonical = weight.astype(weight.dtype.newbyteorder('<'), copy=False)
+            digest.update(json.dumps([name, canonical.dtype.str, canonical.shape]).encode())
+            digest.update(canonical.tobytes())
+        return {**metadata, 'sha256': digest.hexdigest()}
+
+    @staticmethod
+    def _model_paths(filepath):
+        path = Path(filepath)
+        if path.suffix != '.npz':
+            raise ValueError("Expected an AURORA .npz model path.")
+        return path, path.with_name(path.stem + '_metadata.json')
+
+    def save(self, filepath: str):
+        """Save weights with their mandatory versioned metadata sidecar."""
+        weights, sidecar = self._model_paths(filepath)
+        weights.parent.mkdir(parents=True, exist_ok=True)
+        metadata = self.reference()
+        self.ae.save(weights)
+        sidecar.write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+
     def load(self, filepath: str):
-        """Load AURORA system."""
-        filepath = str(filepath)
-        with open(filepath.replace('.npz', '_metadata.json')) as f:
-            metadata = json.load(f)
+        """Load a matching model and feature contract before changing live state."""
+        weights, sidecar = self._model_paths(filepath)
+        metadata = json.loads(sidecar.read_text(encoding='utf-8'))
+        if not isinstance(metadata, dict) or type(metadata.get('version')) is not int or metadata['version'] != MODEL_VERSION:
+            raise ValueError("Missing or unsupported AURORA model metadata version; train and export a versioned model.")
 
         model = TinyAutoencoder(1, seed=0)
-        model.load(filepath)
-        trace_length = metadata['trace_length']
-        state_features = metadata['state_features']
-        latent_dim = metadata['latent_dim']
-        is_trained = metadata['is_trained']
-        if (type(trace_length) is not int or trace_length < 1 or state_features != 10
+        model.load(weights)
+        trace_length = metadata.get('trace_length')
+        state_features = metadata.get('state_features')
+        latent_dim = metadata.get('latent_dim')
+        is_trained = metadata.get('is_trained')
+        if (type(trace_length) is not int or trace_length < 1
+                or type(state_features) is not int or state_features != len(STATE_FEATURE_ORDER)
                 or trace_length + state_features != model.input_dim
-                or latent_dim != model.latent_dim or type(is_trained) is not bool):
-            raise ValueError("Model metadata does not match the AURORA feature layout.")
+                or type(latent_dim) is not int or latent_dim != model.latent_dim
+                or type(is_trained) is not bool or is_trained != bool(model.losses)):
+            raise ValueError("Model metadata does not match the AURORA feature layout or training history.")
 
-        self.trace_length = trace_length
-        self.state_features = state_features
-        self.latent_dim = latent_dim
-        self.input_dim = model.input_dim
-        self.is_trained = is_trained
-        self.ae = model
-        self.latent_samples.clear()
+        candidate = copy(self)
+        candidate.trace_length = trace_length
+        candidate.state_features = state_features
+        candidate.latent_dim = latent_dim
+        candidate.input_dim = model.input_dim
+        candidate.is_trained = is_trained
+        candidate.ae = model
+        for field, value in candidate.reference().items():
+            if metadata.get(field) != value:
+                raise ValueError(f"Incompatible AURORA model metadata: {field}.")
+        candidate.latent_samples = []
+        self.__dict__.update(vars(candidate))
 
     def frozen_snapshot(self):
         """Take a private inference snapshot of a trained two-axis descriptor model."""
@@ -520,7 +563,6 @@ class AURORADescriptors:
 def main():
     """Train AURORA descriptors."""
     import argparse
-    import os
     
     parser = argparse.ArgumentParser(description='AURORA Learned Descriptors for ChaosBF')
     parser.add_argument('--genomes', nargs='+', help='Genomes to train on')
@@ -528,7 +570,7 @@ def main():
     parser.add_argument('--epochs', type=int, default=100, help='Training epochs')
     parser.add_argument('--steps', type=int, default=2000, help='Steps per evaluation')
     parser.add_argument('--seed', type=int, default=42, help='Random seed')
-    parser.add_argument('--output', default='/home/ubuntu/chaosbf/output/aurora_model.npz',
+    parser.add_argument('--output', default='aurora_model.npz',
                        help='Output model file')
     
     args = parser.parse_args()
@@ -573,7 +615,6 @@ def main():
     )
     
     # Save
-    os.makedirs(os.path.dirname(args.output), exist_ok=True)
     aurora.save(args.output)
     
     print(f"\nAURORA model saved to {args.output}")

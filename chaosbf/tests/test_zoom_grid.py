@@ -62,7 +62,7 @@ class GridRefinement(unittest.TestCase):
                     path = Path(tmp) / 'grid.json'
                     search.export_grid(path)
                     data = json.loads(path.read_text())
-                self.assertEqual(data['schema_version'], 2)
+                self.assertEqual(data['schema_version'], 3)
                 self.assertEqual(data['stats']['vm_ticks'], 12)
                 self.assertEqual(data['stats']['logical_coarse_capacity'], bins ** 4)
                 self.assertEqual(data['stats']['occupied_coarse_bins'], min(bins, 2))

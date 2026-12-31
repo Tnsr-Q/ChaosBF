@@ -38,17 +38,15 @@ _COST_POLICIES = {
     LEGACY_COST_POLICY: {**_BASE_DELTAS, '-': 1, '~': 5},
 }
 LEARNING_WINDOW = 1000
+FITNESS_VERSION = 1
 
 
 def K(b: str) -> float:
-    """Kolmogorov complexity proxy.
+    """Fitness v1 complexity proxy for the current output buffer.
 
-    For strings long enough that zlib overhead is negligible (>=20 chars)
-    we use the classic incompressibility measure: len(raw) - len(compressed).
-    For shorter strings zlib's ~8-14 byte header dominates and the
-    difference is always 0, so we fall back to Shannon entropy × length
-    which gives a meaningful [0, len·log2(256)] complexity estimate even
-    for single-character outputs.
+    Under 20 characters, use Shannon entropy in bits times length.
+    At 20 characters and above, use the nonnegative size reduction from
+    zlib level 9 over Latin-1 bytes, with length as the encoding fallback.
     """
     if not b:
         return 0.0
@@ -638,7 +636,7 @@ class ChaosBFv3:
         # Complexity of current output
         K_output = K(self.O)
         
-        # Info per energy (incremental)
+        # Fitness v1: signed complexity EMA over absolute window energy change.
         info_per_energy = self.dK_dt_ema / max(1.0, self.E_window_used / self.E_window_steps)
         
         # Entropy slope (EMA-smoothed)
@@ -781,7 +779,7 @@ class ChaosBFv3:
         elif op == '%':
             if not self.quiet:
                 print(self.O)
-            # Update descriptors AFTER dump
+            # Sample the output before clearing the buffer.
             self.update_temporal_derivatives()
             self.O = ""
             
@@ -870,6 +868,7 @@ class ChaosBFv3:
         return {
             'seed': self.seed,
             'cost_policy': self.cost_policy,
+            'fitness_version': FITNESS_VERSION,
             'energy': self.E,
             'learning_credit_total': self.learning_credit_total,
             'learning_window_start': self.learning_window_start,

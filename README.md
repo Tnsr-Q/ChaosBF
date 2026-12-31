@@ -126,9 +126,6 @@ Native tests alone cannot verify a shipped binary or browser behavior.
 
 Paths in this section are relative to [chaosbf/](chaosbf/).
 
-- `src/map_elites_v31.py` moved to [the legacy archive](chaosbf/archive/legacy_py/).
-  The fixed-grid runner `src/aurora_map_elites.py` still imports the missing
-  module. [Repair tracked in #22](https://github.com/Tnsr-Q/ChaosBF/issues/22).
 - `src/cli.py`, `src/experiments.py` and `tests/test_invariants.py` import
   the archived v2 interpreter. `src/visualize.py` and `tests/test_chaosbf.py`
   target the older `chaosbf.py`. `examples/seed_programs.py` and
@@ -136,6 +133,11 @@ Paths in this section are relative to [chaosbf/](chaosbf/).
 - The saved validation report contains placeholders. The broader
   [Phase 1 verification suite](https://github.com/Tnsr-Q/ChaosBF/issues/23)
   remains open.
+## MAP-Elites archives
+
+Both Python grids export versioned run history. See the [grid migration guide](chaosbf/docs/grid_contracts.md)
+for fixed-grid commands, encoder validation, and saved archive inspection.
+
 ## Adaptive MAP-Elites
 
 Run four built-in founders followed by 300 offspring, with up to 60 VM ticks each.
