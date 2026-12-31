@@ -33,6 +33,10 @@ jobs:
           python3 "$GITHUB_WORKSPACE/chaosbf/src/zoom_grid_map_elites.py" --iterations 2 --steps 60 --output zoom
           test -s fixed_grid.json
           test -s zoom_grid.json
+      - name: Test experimental window entropy
+        run: python3 -m unittest discover -s chaosbf/tests -p test_window_entropy.py
+      - name: Run combined Python regression suite
+        run: python3 -m unittest discover -s chaosbf/tests
       - name: Run required Phase 1 checks
         run: python3 chaosbf/tests/validation_suite.py --verbose --output "$RUNNER_TEMP/phase1-python/validation.json"
       - name: Validate archive regression fixtures

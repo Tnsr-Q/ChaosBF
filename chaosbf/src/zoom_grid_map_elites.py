@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from aurora import AURORADescriptors
-from chaosbf_v3 import MUTATION_CHOICES
+from chaosbf_v3 import COST_POLICY, MUTATION_CHOICES, _COST_POLICIES
 from grid_archive import ARCHIVE_VERSION, write_archive
 from grid_contracts import (
     LATENT_AXES, MANUAL_AXES, Elite, champion_order, evaluate_genome, evaluation_contract,
@@ -109,6 +109,7 @@ class ZoomGridMAPElites:
         model: Optional[AURORADescriptors] = None,
         model_path: Optional[str] = None,
         use_metropolis: bool = False,
+        cost_policy: int = COST_POLICY,
         use_controller: bool = True,
         emitter_policy: str = "curriculum",
         observe_vm=None,
@@ -134,6 +135,9 @@ class ZoomGridMAPElites:
                 raise ValueError("6D mode requires a trained AURORA model.")
             self._model = model.frozen_snapshot()
 
+        if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
+            raise ValueError("Unknown cost policy.")
+        self.cost_policy = cost_policy
         self.use_metropolis = use_metropolis
         self.use_controller = use_controller
         self.observe_mutation = observe_mutation
@@ -166,7 +170,8 @@ class ZoomGridMAPElites:
     def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
         return evaluate_genome(genome, E, T, self.seed, self.evaluation_step_limit, self._model,
                                use_metropolis=self.use_metropolis, use_controller=self.use_controller,
-                               observe_vm=self.observe_vm, observe_mutation=self.observe_mutation)
+                               observe_vm=self.observe_vm, observe_mutation=self.observe_mutation,
+                               cost_policy=self.cost_policy)
 
     @property
     def evaluation_step_limit(self):
@@ -378,7 +383,7 @@ class ZoomGridMAPElites:
             'schema_version': ARCHIVE_VERSION,
             'runner': 'zoom_grid',
             'contract': evaluation_contract(self._model, use_metropolis=self.use_metropolis,
-                                            use_controller=self.use_controller),
+                                            use_controller=self.use_controller, cost_policy=self.cost_policy),
             'config': {
                 'n_dims': self.n_dims,
                 'axes': list(MANUAL_AXES + (LATENT_AXES if self._model else ())),
@@ -445,6 +450,7 @@ def main():
     parser.add_argument('--seed', type=int, default=42,
                        help='RNG seed')
     parser.add_argument('--steps', type=int, default=2000, help='VM ticks per evaluation')
+    parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES), default=COST_POLICY)
     parser.add_argument('--metropolis', action='store_true', help='Gate VM mutation proposals')
     parser.add_argument('--n-dims', type=int, choices=(4, 6), default=4)
     parser.add_argument('--model', help='Trained AURORA .npz model for 6D mode')
@@ -465,7 +471,7 @@ def main():
     try:
         zgme = ZoomGridMAPElites(
             n_dims=args.n_dims, initial_bins=args.initial_bins, max_depth=args.max_depth,
-            steps_per_eval=args.steps, seed=args.seed, model_path=args.model, use_metropolis=args.metropolis
+            steps_per_eval=args.steps, seed=args.seed, model_path=args.model, use_metropolis=args.metropolis, cost_policy=args.cost_policy
         )
         if args.iterations < 0:
             raise ValueError("Iterations must be nonnegative.")

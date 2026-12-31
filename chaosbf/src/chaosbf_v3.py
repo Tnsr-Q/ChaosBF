@@ -28,6 +28,7 @@ MUTATION_CHOICES = {op: MUTATION_OPS.replace(op, '') for op in MUTATION_OPS}
 # Signed changes in simulated energy, before depth and write charges.
 LEGACY_COST_POLICY = 1
 COST_POLICY = 2
+WINDOW_ENTROPY_POLICY = 3
 _BASE_DELTAS = {
     '>': -1, '<': -1, '+': -2, '-': -2, '.': -1, ',': -1,
     '^': -1, 'v': -1, ':': 0, ';': 0, '?': -2, '*': -10, '@': -6,
@@ -35,6 +36,7 @@ _BASE_DELTAS = {
 }
 _COST_POLICIES = {
     COST_POLICY: _BASE_DELTAS,
+    WINDOW_ENTROPY_POLICY: _BASE_DELTAS,
     LEGACY_COST_POLICY: {**_BASE_DELTAS, '-': 1, '~': 5},
 }
 LEARNING_WINDOW = 1000
@@ -182,6 +184,7 @@ class ChaosBFv3:
         integral_limit: float = 10.0,
         mutation_radius: float = 0.1,
         observe_mutation=None,
+        observe_write=None,
     ):
         """Initialize ChaosBF v3.0. Library runs are silent unless verbose or quiet=False."""
         
@@ -205,6 +208,9 @@ class ChaosBFv3:
         if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
             raise ValueError(f"Unknown cost policy: {cost_policy!r}")
         self.cost_policy = cost_policy
+        self.observe_write = observe_write
+        self.write_energy_credit = 0.0
+        self.write_energy_debit = 0.0
         self.E = E
         self.E_initial = E
         self.T = T
@@ -329,55 +335,43 @@ class ChaosBFv3:
             H -= p * log2(p)
         return H
     
+    @staticmethod
+    def _window_entropy(window):
+        from collections import Counter
+        counts = Counter(window)
+        return -sum((count / len(window)) * log2(count / len(window))
+                    for count in counts.values()) if window else 0.0
+
     def landauer_cost_exact(self, window_before: List[int], window_after: List[int]) -> float:
-        """
-        Landauer-exact costing based on local Shannon entropy changes.
-        
-        Charge energy when a write reduces local H(window).
-        Credit energy (bounded) when H increases.
-        
-        Args:
-            window_before: Local window before write
-            window_after: Local window after write
-        
-        Returns:
-            Energy change (negative = cost, positive = credit)
-        """
-        # Compute Shannon entropy of windows
-        def shannon_entropy(window):
-            if not window:
-                return 0.0
-            
-            # Count frequencies
-            from collections import Counter
-            counts = Counter(window)
-            total = len(window)
-            
-            # Compute H = -sum(p * log2(p))
-            H = 0.0
-            for count in counts.values():
-                if count > 0:
-                    p = count / total
-                    H -= p * np.log2(p + 1e-10)
-            
-            return H
-        
-        H_before = shannon_entropy(window_before)
-        H_after = shannon_entropy(window_after)
-        
-        dH = H_after - H_before
-        
-        if dH < 0:  # Erasure (entropy decreased)
-            # Landauer cost: ΔE = -k*T*ln(2)*ΔH
-            # Simplified: charge proportional to entropy reduction
-            return dH * self.T  # Negative (cost)
-        else:  # Creation (entropy increased)
-            # Bounded credit for entropy increase
-            max_credit = 0.5  # Prevent unbounded energy gain
-            return min(dH * self.T, max_credit)  # Positive (credit)
-    
+        """Compute the dimensionless entropy adjustment for two fixed windows."""
+        delta = self._window_entropy(window_after) - self._window_entropy(window_before)
+        return min(self.T * delta, 0.5)
+
+    def write_cell(self, value: int, *, legacy_charge: bool = True):
+        """Apply one tape write and its policy-specific energy adjustment."""
+        old = self.M[self.p]
+        if self.cost_policy == WINDOW_ENTROPY_POLICY:
+            start = max(0, self.p - 8)
+            end = min(len(self.M), self.p + 9)
+            before = self.M[start:end]
+            after = before.copy()
+            after[self.p - start] = value
+            delta_entropy = self._window_entropy(after) - self._window_entropy(before)
+            adjustment = min(self.T * delta_entropy, 0.5)
+        else:
+            delta_entropy = None
+            adjustment = self.landauer_cost(old, value) if legacy_charge else 0.0
+        self.M[self.p] = value
+        self.E += adjustment
+        self.write_energy_credit += max(0.0, adjustment)
+        self.write_energy_debit += max(0.0, -adjustment)
+        if self.observe_write is not None:
+            self.observe_write({"tick": self.steps_executed, "address": self.p,
+                                "before": old, "after": value, "delta_entropy": delta_entropy,
+                                "adjustment": adjustment})
+
     def landauer_cost(self, cell_value_before: int, cell_value_after: int) -> float:
-        """Apply the fixed nonzero-to-zero write charge in both cost policies."""
+        """Apply the fixed nonzero-to-zero write charge under policies 1 and 2."""
         return -0.5 if cell_value_before != 0 and cell_value_after == 0 else 0.0
 
     def deltaE(self, op: str, depth: int = 0) -> float:
@@ -687,21 +681,18 @@ class ChaosBFv3:
             
         elif op == '+':
             new_val = (self.M[self.p] + 1) & 0xFF
-            self.E += self.landauer_cost(self.M[self.p], new_val)
-            self.M[self.p] = new_val
+            self.write_cell(new_val)
             
         elif op == '-':
             new_val = (self.M[self.p] - 1) & 0xFF
-            self.E += self.landauer_cost(self.M[self.p], new_val)
-            self.M[self.p] = new_val
+            self.write_cell(new_val)
             
         elif op == '.':
             self.O += chr(self.M[self.p])
             
         elif op == ',':
             new_val = 0
-            self.E += self.landauer_cost(self.M[self.p], new_val)
-            self.M[self.p] = new_val
+            self.write_cell(new_val)
             
         elif op == '[':
             if self.M[self.p] == 0:
@@ -768,7 +759,7 @@ class ChaosBFv3:
             p_branch = min(0.9, 0.3 + 0.4 * self.T)
             hit = int(self.rng.random() < p_branch)
             if hit:
-                self.M[self.p] ^= 1
+                self.write_cell(self.M[self.p] ^ 1, legacy_charge=False)
             self.branch_children.append(hit)
             self.branch_trials += 1
             self.branch_hits += hit
@@ -873,6 +864,8 @@ class ChaosBFv3:
         return {
             'seed': self.seed,
             'cost_policy': self.cost_policy,
+            'write_energy_credit': self.write_energy_credit,
+            'write_energy_debit': self.write_energy_debit,
             'fitness_version': FITNESS_VERSION,
             'energy': self.E,
             'learning_credit_total': self.learning_credit_total,
@@ -940,7 +933,7 @@ def main():
     parser.add_argument('code', help='Program code')
     parser.add_argument('--energy', type=float, default=200.0)
     parser.add_argument('--cost-policy', type=int, choices=sorted(_COST_POLICIES),
-                        default=COST_POLICY, help='2 charges decrement and restore (default), 1 uses legacy base rewards')
+                        default=COST_POLICY, help='1 uses legacy rewards, 2 is the baseline, 3 adds experimental window entropy accounting')
     parser.add_argument('--temp', type=float, default=0.5)
     parser.add_argument('--steps', type=int, default=20000)
     parser.add_argument('--seed', type=int)

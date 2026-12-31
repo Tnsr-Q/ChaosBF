@@ -31,7 +31,7 @@ def validate_archive(data):
     """Validate v3 archives before their measurements are used."""
     import math
     from grid_contracts import GRID_FEATURE_VERSION, LATENT_AXES, MANUAL_AXES
-    from chaosbf_v3 import COST_POLICY, FITNESS_VERSION
+    from chaosbf_v3 import _COST_POLICIES, FITNESS_VERSION
     from aurora import MODEL_VERSION, STATE_FEATURE_ORDER
 
     def fail(path, detail):
@@ -60,11 +60,13 @@ def validate_archive(data):
     if runner not in ("zoom_grid", "fixed_grid"):
         fail("runner", "unsupported grid runner")
     contract = field(data, "contract", "archive")
-    for name, expected in (("fitness_version", FITNESS_VERSION), ("feature_version", GRID_FEATURE_VERSION),
-                           ("cost_policy", COST_POLICY)):
+    for name, expected in (("fitness_version", FITNESS_VERSION), ("feature_version", GRID_FEATURE_VERSION)):
         actual = field(contract, name, "contract")
         if type(actual) is not int or actual != expected:
             fail("contract." + name, "unsupported version")
+    policy = field(contract, "cost_policy", "contract")
+    if type(policy) is not int or policy not in _COST_POLICIES:
+        fail("contract.cost_policy", "unsupported version")
     options = field(contract, "vm_options", "contract")
     for name in ("use_pid", "use_variance_shaping", "grammar_aware"):
         if type(field(options, name, "contract.vm_options")) is not bool:

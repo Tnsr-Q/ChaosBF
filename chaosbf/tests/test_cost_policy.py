@@ -111,7 +111,7 @@ class CostPolicyTests(unittest.TestCase):
             self.assertEqual(stats["energy"], 201 if policy == 1 else 198)
 
     def test_invalid_policy_and_over_cap(self):
-        for policy in (0, 3, True, "legacy"):
+        for policy in (0, 4, True, "legacy"):
             with self.assertRaises(ValueError):
                 ChaosBFv3("-", cost_policy=policy)
         with self.assertRaises(ValueError):
