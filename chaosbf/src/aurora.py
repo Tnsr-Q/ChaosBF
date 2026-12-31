@@ -10,7 +10,7 @@ Reference: "AURORA: Autonomous Robotic Unsupervised Reinforcement Learning via A
 """
 
 from chaosbf_v3 import ChaosBFv3
-from rng_streams import Stream
+from copy import copy, deepcopy
 import numpy as np
 from typing import List, Tuple, Dict, Optional
 import json
@@ -41,9 +41,7 @@ class TinyAutoencoder:
         self.lr = learning_rate
         
         # Preserve the seeded initialization sequence without reseeding NumPy.
-        # Sampling for the reported contrastive loss must not affect training.
         self.rng = np.random.RandomState(seed)
-        self.diagnostic_rng = Stream.DIAGNOSTICS.generator(seed)
         
         # Initialize weights (Xavier initialization)
         self.W_enc1 = self.rng.randn(input_dim, hidden_dim) * np.sqrt(2.0 / input_dim)
@@ -133,103 +131,30 @@ class TinyAutoencoder:
         
         return loss
     
-    def contrastive_loss(self, z_anchor: np.ndarray, z_positive: np.ndarray, 
-                        z_negatives: List[np.ndarray], temperature: float = 0.1) -> float:
-        """
-        InfoNCE contrastive loss for temporal pairs (NumPy implementation).
-        
-        Args:
-            z_anchor: Anchor latent embedding
-            z_positive: Positive (temporal neighbor) embedding
-            z_negatives: List of negative embeddings
-            temperature: Temperature parameter
-        
-        Returns:
-            Contrastive loss value
-        """
-        # Cosine similarity
-        def cosine_sim(a, b):
-            return np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-8)
-        
-        pos_sim = cosine_sim(z_anchor, z_positive) / temperature
-        
-        neg_sims = []
-        for z_neg in z_negatives:
-            neg_sim = cosine_sim(z_anchor, z_neg) / temperature
-            neg_sims.append(neg_sim)
-        
-        # InfoNCE: -log(exp(pos) / (exp(pos) + sum(exp(neg))))
-        numerator = np.exp(pos_sim)
-        denominator = numerator + sum(np.exp(s) for s in neg_sims)
-        
-        loss = -np.log(numerator / (denominator + 1e-8))
-        return loss
-    
-    def fit(self, X: np.ndarray, epochs: int = 100, batch_size: int = 32, verbose: bool = True,
-           use_contrastive: bool = True, contrastive_weight: float = 0.1):
-        """
-        Train autoencoder on data with optional temporal contrastive learning.
-        
-        Args:
-            X: Training data
-            epochs: Number of training epochs
-            batch_size: Batch size
-            verbose: Print progress
-            use_contrastive: Use temporal contrastive learning
-            contrastive_weight: Weight for contrastive loss
-        """
-        n_samples = X.shape[0]
-        
+    def fit(self, X: np.ndarray, epochs: int = 100, batch_size: int = 32,
+            verbose: bool = True, use_contrastive: bool = False,
+            contrastive_weight: float = 0.1):
+        """Train on reconstruction loss. Contrastive training is deferred to Phase 2."""
+        if use_contrastive:
+            raise ValueError("Contrastive training is unsupported until Phase 2.")
+        if (X.ndim != 2 or X.shape[1] != self.input_dim or not len(X)
+                or not np.isfinite(X).all()):
+            raise ValueError("Expected nonempty finite training data matching the input dimension.")
+        if epochs <= 0 or batch_size <= 0:
+            raise ValueError("Epochs and batch size must be positive.")
+
         for epoch in range(epochs):
-            # Shuffle data
-            indices = self.rng.permutation(n_samples)
-            X_shuffled = X[indices]
-            
+            shuffled = X[self.rng.permutation(len(X))]
             epoch_loss = 0.0
-            n_batches = 0
-            
-            # Mini-batch training with temporal contrastive learning
-            for i in range(0, n_samples, batch_size):
-                batch = X_shuffled[i:i+batch_size]
-                
-                # Standard reconstruction loss
-                recon_loss = self.train_step(batch)
-                total_loss = recon_loss
-                
-                # Add temporal contrastive loss
-                if use_contrastive and n_samples > 2 * batch_size and i < n_samples - batch_size:
-                    # Get temporal neighbors (next batch)
-                    batch_next = X_shuffled[i+batch_size:i+2*batch_size]
-                    if len(batch_next) > 0:
-                        # Encode current and next batches
-                        z_current = self.encode(batch)
-                        z_next = self.encode(batch_next)
-                        
-                        # For each anchor, use next as positive
-                        for j in range(min(len(z_current), len(z_next))):
-                            # Negatives: random samples from other batches
-                            neg_indices = self.diagnostic_rng.choice(
-                                [k for k in range(n_samples) if k < i or k >= i+2*batch_size],
-                                size=min(5, n_samples - 2*batch_size),
-                                replace=False
-                            )
-                            z_negatives = [self.encode(X_shuffled[k:k+1])[0] for k in neg_indices]
-                            
-                            if z_negatives:
-                                contrast_loss = self.contrastive_loss(
-                                    z_current[j], z_next[j], z_negatives
-                                )
-                                total_loss += contrastive_weight * contrast_loss
-                
-                epoch_loss += total_loss
-                n_batches += 1
-            
-            avg_loss = epoch_loss / n_batches
+            for start in range(0, len(X), batch_size):
+                batch = shuffled[start:start + batch_size]
+                epoch_loss += self.train_step(batch) * len(batch)
+
+            avg_loss = epoch_loss / len(X)
             self.losses.append(avg_loss)
-            
             if verbose and (epoch + 1) % 10 == 0:
                 print(f"Epoch {epoch+1}/{epochs}: Loss = {avg_loss:.6f}")
-    
+
     def save(self, filepath: str):
         """Save model weights."""
         np.savez(
@@ -244,17 +169,31 @@ class TinyAutoencoder:
     
     def load(self, filepath: str):
         """Load model weights."""
-        data = np.load(filepath)
-        self.W_enc1 = data['W_enc1']
-        self.b_enc1 = data['b_enc1']
-        self.W_enc2 = data['W_enc2']
-        self.b_enc2 = data['b_enc2']
-        self.W_dec1 = data['W_dec1']
-        self.b_dec1 = data['b_dec1']
-        self.W_dec2 = data['W_dec2']
-        self.b_dec2 = data['b_dec2']
-        self.losses = data['losses'].tolist()
-        print(f"Loaded model from {filepath}")
+        archive = np.load(filepath, allow_pickle=False)
+        if not isinstance(archive, np.lib.npyio.NpzFile):
+            raise ValueError("Expected an AURORA .npz weight archive.")
+        with archive as data:
+            weights = {name: data[name] for name in (
+                'W_enc1', 'b_enc1', 'W_enc2', 'b_enc2',
+                'W_dec1', 'b_dec1', 'W_dec2', 'b_dec2'
+            )}
+            losses = data['losses']
+        input_dim, hidden_dim = weights['W_enc1'].shape
+        latent_dim = weights['b_enc2'].size
+        shapes = {
+            'W_enc1': (input_dim, hidden_dim), 'b_enc1': (hidden_dim,),
+            'W_enc2': (hidden_dim, latent_dim), 'b_enc2': (latent_dim,),
+            'W_dec1': (latent_dim, hidden_dim), 'b_dec1': (hidden_dim,),
+            'W_dec2': (hidden_dim, input_dim), 'b_dec2': (input_dim,),
+        }
+        if (min(input_dim, latent_dim, hidden_dim) < 1 or losses.ndim != 1
+                or not np.isfinite(losses).all()
+                or any(w.shape != shapes[name] or w.dtype.kind != 'f'
+                       or not np.isfinite(w).all() for name, w in weights.items())):
+            raise ValueError("Invalid autoencoder weights or training history.")
+        self.__dict__.update(weights)
+        self.input_dim, self.hidden_dim, self.latent_dim = input_dim, hidden_dim, latent_dim
+        self.losses = losses.tolist()
 
 
 class AURORADescriptors:
@@ -340,6 +279,8 @@ class AURORADescriptors:
         if verbose:
             print(f"Collecting training data from {len(genomes)} genomes...")
         
+        if not genomes:
+            raise ValueError("At least one training genome is required.")
         X = []
         
         for i, genome in enumerate(genomes):
@@ -375,9 +316,12 @@ class AURORADescriptors:
         steps: int = 2000,
         epochs: int = 100,
         batch_size: int = 32,
-        verbose: bool = True
+        verbose: bool = True,
+        use_contrastive: bool = False
     ):
         """Train the autoencoder on genome data."""
+        if use_contrastive:
+            raise ValueError("Contrastive training is unsupported until Phase 2.")
         # Collect training data
         X = self.collect_training_data(genomes, E, T, steps, verbose)
         
@@ -526,16 +470,51 @@ class AURORADescriptors:
     
     def load(self, filepath: str):
         """Load AURORA system."""
-        self.ae.load(filepath)
-        
-        # Load metadata
-        with open(filepath.replace('.npz', '_metadata.json'), 'r') as f:
+        filepath = str(filepath)
+        with open(filepath.replace('.npz', '_metadata.json')) as f:
             metadata = json.load(f)
-        
-        self.trace_length = metadata['trace_length']
-        self.state_features = metadata['state_features']
-        self.latent_dim = metadata['latent_dim']
-        self.is_trained = metadata['is_trained']
+
+        model = TinyAutoencoder(1, seed=0)
+        model.load(filepath)
+        trace_length = metadata['trace_length']
+        state_features = metadata['state_features']
+        latent_dim = metadata['latent_dim']
+        is_trained = metadata['is_trained']
+        if (type(trace_length) is not int or trace_length < 1 or state_features != 10
+                or trace_length + state_features != model.input_dim
+                or latent_dim != model.latent_dim or type(is_trained) is not bool):
+            raise ValueError("Model metadata does not match the AURORA feature layout.")
+
+        self.trace_length = trace_length
+        self.state_features = state_features
+        self.latent_dim = latent_dim
+        self.input_dim = model.input_dim
+        self.is_trained = is_trained
+        self.ae = model
+        self.latent_samples.clear()
+
+    def frozen_snapshot(self):
+        """Take a private inference snapshot of a trained two-axis descriptor model."""
+        model = self.ae
+        weights = {
+            'W_enc1': (self.input_dim, model.hidden_dim), 'b_enc1': (model.hidden_dim,),
+            'W_enc2': (model.hidden_dim, 2), 'b_enc2': (2,),
+        }
+        if (self.is_trained is not True or self.latent_dim != 2 or model.latent_dim != 2
+                or self.trace_length < 1 or self.state_features != 10
+                or self.trace_length + self.state_features != self.input_dim
+                or not model.losses or not np.isfinite(model.losses).all()
+                or not all(getattr(model, name).shape == shape
+                           and np.isfinite(getattr(model, name)).all()
+                           for name, shape in weights.items())):
+            raise ValueError("6D mode requires a valid trained two-axis AURORA model.")
+
+        snapshot = copy(self)
+        snapshot.ae = deepcopy(model)
+        snapshot.latent_samples = []
+        for name in weights:
+            getattr(snapshot.ae, name).flags.writeable = False
+        return snapshot
 
 
 def main():

@@ -1,177 +1,102 @@
 #!/usr/bin/env python3
-"""
-Coarse-to-Fine MAP-Elites with Zoom-Grid
+"""Sparse, coarse-to-fine MAP-Elites with lossless refinement."""
 
-Adaptive resolution grid that subdivides cells when they become dense or show high improvement.
-Delivers 10-100× coverage increase at same computational budget.
-
-Key innovation: Start coarse (4 bins/dim), recursively subdivide hot cells using k-d tree.
-"""
-
-from chaosbf_v3 import ChaosBFv3, SAFE_OPS
-from rng_streams import Stream
-import numpy as np
-from typing import Dict, Tuple, List, Optional
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
+from typing import Dict, Optional
+from zipfile import BadZipFile
+
+import numpy as np
+
+from aurora import AURORADescriptors
+from chaosbf_v3 import ChaosBFv3, MUTATION_CHOICES
+from rng_streams import Stream
 
 
-@dataclass
+MANUAL_AXES = ('branch_target_error', 'info_per_energy', 'entropy_slope', 'volatility')
+SCHEDULE_WINDOW = 100
+# The first tuple is the full coarse coordinate. Each subsequent tuple gives
+# the lower/upper half on every axis at that subdivision.
+CellPath = tuple[tuple[int, ...], ...]
+
+
+@dataclass(frozen=True)
 class Elite:
-    """Elite individual in the grid."""
+    """An evaluation record, including runs that never became champions."""
+
     genome: str
     fitness: float
     descriptors: np.ndarray
-    stats: Dict = field(default_factory=dict)
-    ancestor_id: int = 0
+    evaluation_id: int
+    parent_id: Optional[int]
+    family: int
+    emitter: str
+    schedule_window: Optional[int]
+    vm_ticks: int
+
+
+def champion_order(record: Elite) -> tuple[float, int]:
+    return (-record.fitness, record.evaluation_id)
 
 
 @dataclass
 class GridNode:
-    """Node in the adaptive k-d tree grid."""
-    level: int
-    cell_id: int
-    bounds: np.ndarray  # (n_dims, 2) array of [min, max] per dimension
-    parent: Optional['GridNode'] = None
-    children: List['GridNode'] = field(default_factory=list)
-    elites: List[Elite] = field(default_factory=list)
-    is_leaf: bool = True
-    
-    def contains(self, descriptors: np.ndarray) -> bool:
-        """Check if descriptors fall within this node's bounds."""
-        for i, (low, high) in enumerate(self.bounds):
-            if not (low <= descriptors[i] < high):
-                return False
-        return True
-    
-    def should_subdivide(self, occupancy_threshold: int = 10, 
-                        improvement_delta: float = 0.1) -> bool:
-        """Determine if this node should be subdivided."""
-        if not self.is_leaf:
-            return False
-        
-        # Subdivide if:
-        # 1. Occupancy exceeds threshold
-        if len(self.elites) >= occupancy_threshold:
+    path: CellPath
+    bounds: np.ndarray
+    history: list[Elite] = field(default_factory=list)
+    champion: Optional[Elite] = None
+    lowest_fitness: float = float('inf')
+
+    def add(self, record: Elite) -> bool:
+        self.history.append(record)
+        self.lowest_fitness = min(self.lowest_fitness, record.fitness)
+        if self.champion is None or champion_order(record) < champion_order(self.champion):
+            self.champion = record
             return True
-        
-        # 2. Recent improvement is significant
-        if len(self.elites) >= 2:
-            fitnesses = [e.fitness for e in self.elites]
-            improvement = max(fitnesses) - min(fitnesses)
-            if improvement >= improvement_delta:
-                return True
-        
         return False
-    
-    def subdivide(self, n_dims: int = 6):
-        """Subdivide this node into 2^n_dims children."""
-        if not self.is_leaf:
-            return
-        
-        self.is_leaf = False
-        
-        # Create 2^n_dims children by splitting each dimension in half
-        n_children = 2 ** n_dims
-        
-        for child_idx in range(n_children):
-            # Determine which half of each dimension this child covers
-            child_bounds = np.copy(self.bounds)
-            
-            for dim in range(n_dims):
-                # Binary representation determines split
-                bit = (child_idx >> dim) & 1
-                low, high = self.bounds[dim]
-                mid = (low + high) / 2
-                
-                if bit == 0:
-                    child_bounds[dim] = [low, mid]
-                else:
-                    child_bounds[dim] = [mid, high]
-            
-            child = GridNode(
-                level=self.level + 1,
-                cell_id=child_idx,
-                bounds=child_bounds,
-                parent=self
-            )
-            self.children.append(child)
-        
-        # Redistribute elites to children
-        for elite in self.elites:
-            for child in self.children:
-                if child.contains(elite.descriptors):
-                    child.elites.append(elite)
-                    break
-        
-        # Clear parent's elite list
-        self.elites = []
-    
-    def find_leaf(self, descriptors: np.ndarray) -> 'GridNode':
-        """Find the leaf node containing these descriptors."""
-        if self.is_leaf:
-            return self
-        
-        for child in self.children:
-            if child.contains(descriptors):
-                return child.find_leaf(descriptors)
-        
-        # Fallback: return self if no child contains it
-        return self
-    
-    def count_leaves(self) -> int:
-        """Count total leaf nodes in subtree."""
-        if self.is_leaf:
-            return 1
-        return sum(child.count_leaves() for child in self.children)
-    
-    def count_elites(self) -> int:
-        """Count total elites in subtree."""
-        if self.is_leaf:
-            return len(self.elites)
-        return sum(child.count_elites() for child in self.children)
 
 
 class EmitterCurriculum:
     """
     Emitter curriculum with novelty annealing.
-    
+
     Early: random 40%, lineage 40%, goal-aware 20%
     Late: random 20%, lineage 50%, goal-aware 30%
     """
-    
+
     def __init__(self, tau_low: float = 0.01, tau_high: float = 0.05,
                  rng: Optional[np.random.Generator] = None):
         self.tau_low = tau_low
         self.tau_high = tau_high
         self.rng = rng if rng is not None else np.random.default_rng()
-        
+
         self.schedules = {
             'early': {'random': 0.4, 'lineage': 0.4, 'goal_aware': 0.2},
             'late': {'random': 0.2, 'lineage': 0.5, 'goal_aware': 0.3}
         }
-        
+
         self.current_schedule = 'early'
-    
+
     def update(self, discovery_rate: float):
         """Update schedule based on discovery rate."""
         if discovery_rate < self.tau_low:
             self.current_schedule = 'late'
         elif discovery_rate > self.tau_high:
             self.current_schedule = 'early'
-    
+
     def get_emitter_type(self) -> str:
         """Sample emitter type from current schedule."""
         schedule = self.schedules[self.current_schedule]
         r = self.rng.random()
-        
+
         if r < schedule['random']:
             return 'random'
         elif r < schedule['random'] + schedule['lineage']:
             return 'lineage'
         else:
             return 'goal_aware'
-    
+
     def get_config(self) -> Dict:
         """Get current configuration."""
         return {
@@ -181,304 +106,303 @@ class EmitterCurriculum:
 
 
 class ZoomGridMAPElites:
-    """
-    Coarse-to-fine MAP-Elites with adaptive zoom-grid and emitter curriculum.
-    
-    Starts with coarse 6D grid (4 bins/dim = 4,096 cells).
-    Subdivides cells when occupancy > threshold or improvement > delta.
-    Uses emitter curriculum for smarter exploration.
-    """
-    
+    """Adaptive grid with a full coarse coordinate and sparse occupied leaves."""
+
     def __init__(
         self,
-        n_dims: int = 6,
+        n_dims: int = 4,
         initial_bins: int = 4,
         max_depth: int = 4,
         occupancy_threshold: int = 10,
         improvement_delta: float = 0.1,
         steps_per_eval: int = 2000,
-        seed: Optional[int] = None
+        seed: Optional[int] = None,
+        *,
+        model: Optional[AURORADescriptors] = None,
+        model_path: Optional[str] = None,
     ):
-        """
-        Initialize zoom-grid MAP-Elites.
-        
-        Args:
-            n_dims: Number of descriptor dimensions
-            initial_bins: Initial bins per dimension (coarse grid)
-            max_depth: Maximum subdivision depth
-            occupancy_threshold: Subdivide when cell has this many elites
-            improvement_delta: Subdivide when fitness improvement exceeds this
-            steps_per_eval: Steps per genome evaluation
-            seed: RNG seed
-        """
+        if n_dims not in (4, 6):
+            raise ValueError("Expected 4 manual dimensions or 6 with a trained model.")
+        if (initial_bins < 1 or max_depth < 0 or occupancy_threshold < 1
+                or steps_per_eval < 1 or not np.isfinite(improvement_delta)
+                or improvement_delta < 0):
+            raise ValueError("Invalid grid resolution, refinement threshold or evaluation budget.")
+        if (model is not None and model_path is not None
+                or n_dims == 4 and (model is not None or model_path is not None)):
+            raise ValueError("Supply one AURORA model for 6D mode only.")
+
+        self._model = None
+        if n_dims == 6:
+            if model_path is not None:
+                model = AURORADescriptors(seed=0)
+                model.load(model_path)
+            if model is None:
+                raise ValueError("6D mode requires a trained AURORA model.")
+            self._model = model.frozen_snapshot()
+
         self.n_dims = n_dims
         self.initial_bins = initial_bins
         self.max_depth = max_depth
         self.occupancy_threshold = occupancy_threshold
         self.improvement_delta = improvement_delta
         self.steps_per_eval = steps_per_eval
-        self.seed = seed
-        self.rng = Stream.SELECTION.generator(seed)
-        self.mutation_rng = Stream.MUTATION.generator(seed)
-        
-        # Initialize root node (entire descriptor space)
-        initial_bounds = np.array([[-3.0, 3.0] for _ in range(n_dims)])
-        self.root = GridNode(level=0, cell_id=0, bounds=initial_bounds)
-        
-        # Global index: (level, cell_id) → elite
-        self.global_index: Dict[Tuple[int, int], Elite] = {}
-        
-        # Statistics
-        self.evaluations = 0
-        self.improvements = 0
-        self.subdivisions = 0
-        self.next_ancestor_id = 0
-        
-        # Emitter curriculum
+        self.seed = seed if seed is not None else np.random.SeedSequence().entropy
+        self.rng = Stream.SELECTION.generator(self.seed)
+        self.mutation_rng = Stream.MUTATION.generator(self.seed)
         self.emitter_curriculum = EmitterCurriculum(rng=self.rng)
-    
-    def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> Tuple[float, np.ndarray]:
-        """Evaluate genome and return fitness + descriptors."""
-        cbf = ChaosBFv3(
-            genome,
-            E=E,
-            T=T,
-            seed=self.seed,
-            use_pid=True,
-            use_variance_shaping=True,
-            grammar_aware=True,
-            verbose=False
+
+        self.axis_edges = np.linspace(-3.0, 3.0, initial_bins + 1)
+        self.leaves: dict[CellPath, GridNode] = {}
+        self._splits: set[CellPath] = set()
+        self.region_visits: dict[tuple[int, ...], int] = {}
+        self.evaluations = 0
+        self.offspring_evaluations = 0
+        self.vm_ticks = 0
+        self.improvements = 0
+        self.schedule_updates = []
+        self._window_discoveries = 0
+
+    def _evaluate(self, genome: str, E: float, T: float) -> tuple[float, np.ndarray, int]:
+        vm = ChaosBFv3(
+            genome, E=E, T=T, seed=self.seed, use_pid=True,
+            use_variance_shaping=True, grammar_aware=True, verbose=False
         )
-        
-        cbf.run(steps=self.steps_per_eval)
-        stats = cbf.get_stats()
-        
-        # Fitness
+        vm.run(steps=self.steps_per_eval)
+        stats = vm.get_stats()
         fitness = stats['info_per_energy']
-        
-        # 6D descriptors (normalized to ~[-3, 3] range)
-        descriptors = np.array([
-            # Missing trials get a distinct coordinate outside the measured range.
+        axes = [
             (stats['branch_rate'] - stats['branch_target']) / 0.3 if stats['branch_count'] else -2.5,
-            stats['info_per_energy'] * 2 - 1,  # Normalized to [-1, 1]
-            stats['entropy_slope'] * 2,  # Scaled
-            stats['volatility'] * 10,  # Scaled
-            # Reserve the legacy slots without injecting noise into measurements.
-            0.0, 0.0
-        ])
-        
-        self.evaluations += 1
-        
+            fitness * 2 - 1,
+            stats['entropy_slope'] * 2,
+            stats['volatility'] * 10,
+        ]
+        if self._model is not None:
+            axes.extend(self._model.compute_descriptors(vm))
+        return fitness, np.array(axes), stats['steps']
+
+    def evaluate(self, genome: str, E: float = 200.0, T: float = 0.5) -> tuple[float, np.ndarray]:
+        """Measure a genome without adding an evaluation to the archive."""
+        fitness, descriptors, _ = self._evaluate(genome, E, T)
+        self._index_coordinates(fitness, descriptors)
         return fitness, descriptors
-    
+
+    def _index_coordinates(self, fitness: float, descriptors: np.ndarray) -> np.ndarray:
+        if (descriptors.shape != (self.n_dims,) or not np.isfinite(descriptors).all()
+                or not np.isfinite(fitness)):
+            raise ValueError("Expected finite fitness and a finite descriptor on every axis.")
+        return np.clip(descriptors, self.axis_edges[0], self.axis_edges[-1])
+
+    def _coarse_coords(self, point: np.ndarray) -> tuple[int, ...]:
+        # Searching interior edges makes both global endpoints indexable.
+        return tuple(int(i) for i in np.searchsorted(self.axis_edges[1:-1], point, side='right'))
+
+    def _region(self, coarse: tuple[int, ...]) -> tuple[int, ...]:
+        return coarse[-2:] if self._model is not None else coarse
+
+    @staticmethod
+    def _child(path: CellPath, bounds: np.ndarray, point: np.ndarray):
+        mid = bounds.mean(axis=1)
+        upper = point >= mid
+        child_bounds = np.column_stack((
+            np.where(upper, mid, bounds[:, 0]),
+            np.where(upper, bounds[:, 1], mid),
+        ))
+        return path + (tuple(int(bit) for bit in upper),), child_bounds
+
+    def _locate(self, coarse: tuple[int, ...], point: np.ndarray):
+        path = (coarse,)
+        coords = np.asarray(coarse)
+        bounds = np.column_stack((self.axis_edges[coords], self.axis_edges[coords + 1]))
+        while path in self._splits:
+            path, bounds = self._child(path, bounds, point)
+        return path, bounds
+
+    def _split(self, node: GridNode):
+        children = {}
+        for record in node.history:
+            point = np.clip(record.descriptors, self.axis_edges[0], self.axis_edges[-1])
+            path, bounds = self._child(node.path, node.bounds, point)
+            if path not in children:
+                children[path] = GridNode(path, bounds)
+            children[path].add(record)
+
+        del self.leaves[node.path]
+        self.leaves.update(children)
+        self._splits.add(node.path)
+
+    @property
+    def subdivisions(self) -> int:
+        return len(self._splits)
+
     def add_to_grid(self, genome: str, E: float = 200.0, T: float = 0.5) -> bool:
-        """
-        Evaluate and add genome to grid.
-        
-        Returns:
-            True if added/improved, False otherwise
-        """
-        fitness, descriptors = self.evaluate(genome, E, T)
-        
-        # Find appropriate leaf node
-        node = self.root.find_leaf(descriptors)
-        
-        # Create elite
-        elite = Elite(
-            genome=genome,
-            fitness=fitness,
-            descriptors=descriptors,
-            ancestor_id=self.next_ancestor_id
+        """Evaluate a founder and report whether it became a champion on insertion."""
+        return self._insert(genome, E, T)
+
+    def _insert(self, genome: str, E: float, T: float, parent: Optional[Elite] = None,
+                emitter: str = 'founder', schedule_window: Optional[int] = None) -> bool:
+        fitness, descriptors, ticks = self._evaluate(genome, E, T)
+        point = self._index_coordinates(fitness, descriptors)
+        coarse = self._coarse_coords(point)
+        path, bounds = self._locate(coarse, point)
+        region = self._region(coarse)
+        descriptors = descriptors.copy()
+        descriptors.flags.writeable = False
+        record = Elite(
+            genome, float(fitness), descriptors, self.evaluations,
+            parent.evaluation_id if parent is not None else None,
+            parent.family if parent is not None else self.evaluations,
+            emitter, schedule_window, ticks,
         )
-        self.next_ancestor_id += 1
-        
-        # Check if this is an improvement
-        existing_elites = node.elites
-        if existing_elites:
-            best_existing = max(e.fitness for e in existing_elites)
-            if fitness <= best_existing:
-                return False  # Not an improvement
-        
-        # Add to node
-        node.elites.append(elite)
-        self.improvements += 1
-        
-        # Update global index
-        self.global_index[(node.level, node.cell_id)] = elite
-        
-        # Check if subdivision is needed
-        if node.level < self.max_depth and node.should_subdivide(
-            self.occupancy_threshold, self.improvement_delta
+
+        if path not in self.leaves:
+            self.leaves[path] = GridNode(path, bounds)
+        node = self.leaves[path]
+        improved = node.add(record)
+        self.evaluations += 1
+        self.vm_ticks += ticks
+        self.improvements += improved
+        self.region_visits[region] = self.region_visits.get(region, 0) + 1
+
+        count = len(node.history)
+        if len(path) - 1 < self.max_depth and (
+            count >= self.occupancy_threshold
+            or (count > 1 and node.champion.fitness - node.lowest_fitness >= self.improvement_delta)
         ):
-            node.subdivide(self.n_dims)
-            self.subdivisions += 1
-        
-        return True
-    
-    def run(
-        self,
-        initial_genomes: List[str],
-        iterations: int = 1000,
-        E: float = 200.0,
-        T: float = 0.5,
-        verbose: bool = True
-    ):
-        """Run zoom-grid MAP-Elites evolution."""
-        if verbose:
-            print("="*80)
-            print("Zoom-Grid MAP-Elites: Coarse-to-Fine Adaptive Resolution")
-            print("="*80)
-            print(f"Initial bins: {self.initial_bins}^{self.n_dims} = {self.initial_bins**self.n_dims:,} cells")
-            print(f"Max depth: {self.max_depth}")
-            print(f"Occupancy threshold: {self.occupancy_threshold}")
-            print(f"Improvement delta: {self.improvement_delta}")
-            print()
-        
-        # Initialize grid
+            self._split(node)
+        return improved
+
+    def _goal_pool(self) -> list[Elite]:
+        # Count visits on a fixed grid, independently of adaptive splits. The
+        # percentile is over regions represented by the current champion pool.
+        regions = {}
+        for path, node in self.leaves.items():
+            regions.setdefault(self._region(path[0]), []).append(node.champion)
+        cutoff = np.percentile([self.region_visits[region] for region in regions], 20)
+        return [record for region, records in regions.items()
+                if self.region_visits[region] <= cutoff for record in records]
+
+    def _select_parent(self, emitter: str) -> Elite:
+        champions = [node.champion for node in self.leaves.values()]
+        if not champions:
+            raise ValueError("Parent selection requires at least one live champion.")
+        if emitter == 'lineage':
+            families = {}
+            for champion in champions:
+                families.setdefault(champion.family, []).append(champion)
+            champions = list(families.values())[self.rng.integers(len(families))]
+        elif emitter == 'goal_aware':
+            champions = self._goal_pool()
+        return champions[self.rng.integers(len(champions))]
+
+    def run(self, initial_genomes: list[str], iterations: int = 1000,
+            E: float = 200.0, T: float = 0.5, verbose: bool = True):
+        """Evaluate all founders, then exactly the requested number of offspring."""
+        if iterations < 0:
+            raise ValueError("Iterations must be nonnegative.")
+        if iterations and not initial_genomes and not self.leaves:
+            raise ValueError("An offspring run requires at least one founder or archived champion.")
         for genome in initial_genomes:
             self.add_to_grid(genome, E, T)
-        
+
+        for _ in range(iterations):
+            window = self.offspring_evaluations // SCHEDULE_WINDOW
+            emitter = self.emitter_curriculum.get_emitter_type()
+            parent = self._select_parent(emitter)
+            offspring = self._mutate(parent.genome)
+            before = len(self.region_visits)
+            self._insert(offspring, E, T, parent, emitter, window)
+            self._window_discoveries += len(self.region_visits) - before
+            self.offspring_evaluations += 1
+
+            if self.offspring_evaluations % SCHEDULE_WINDOW == 0:
+                rate = self._window_discoveries / SCHEDULE_WINDOW
+                schedule = self.emitter_curriculum.current_schedule
+                self.emitter_curriculum.update(rate)
+                self.schedule_updates.append({
+                    'window': window, 'discoveries': self._window_discoveries,
+                    'discovery_rate': rate, 'schedule': schedule,
+                    'next_schedule': self.emitter_curriculum.current_schedule,
+                })
+                self._window_discoveries = 0
+                if verbose:
+                    print(f"Offspring: {self.offspring_evaluations}, occupied leaves: "
+                          f"{len(self.leaves)}, discovery rate: {rate:.2f}")
+
         if verbose:
-            print(f"Initial grid size: {self.root.count_leaves()} leaves, {self.root.count_elites()} elites")
-            print()
-        
-        # Main loop
-        window_improvements = 0
-        
-        for iteration in range(iterations):
-            # Get emitter type from curriculum
-            emitter_type = self.emitter_curriculum.get_emitter_type()
-            
-            # Select parent based on emitter type
-            all_leaves = self._get_all_leaves()
-            if not all_leaves:
-                break
-            
-            if emitter_type == 'random':
-                # Random selection
-                parent_leaf = all_leaves[self.rng.integers(len(all_leaves))]
-            elif emitter_type == 'lineage':
-                # Weighted by elite count (lineage diversity)
-                leaf_weights = [len(leaf.elites) for leaf in all_leaves]
-                if sum(leaf_weights) == 0:
-                    break
-                leaf_weights = np.array(leaf_weights) / sum(leaf_weights)
-                parent_leaf = all_leaves[self.rng.choice(len(all_leaves), p=leaf_weights)]
-            else:  # goal_aware
-                # Sample from low-density regions (under-explored)
-                leaf_densities = [len(leaf.elites) for leaf in all_leaves]
-                # Invert: prefer low density
-                max_density = max(leaf_densities) if leaf_densities else 1
-                leaf_weights = [max_density - d + 1 for d in leaf_densities]
-                if sum(leaf_weights) == 0:
-                    break
-                leaf_weights = np.array(leaf_weights) / sum(leaf_weights)
-                parent_leaf = all_leaves[self.rng.choice(len(all_leaves), p=leaf_weights)]
-            
-            if not parent_leaf.elites:
-                continue
-            
-            parent = parent_leaf.elites[self.rng.integers(len(parent_leaf.elites))].genome
-            
-            # Create offspring
-            offspring = self._mutate(parent, rate=0.1)
-            
-            # Add to grid
-            improved = self.add_to_grid(offspring, E, T)
-            if improved:
-                window_improvements += 1
-            
-            # Update emitter curriculum
-            if (iteration + 1) % 100 == 0:
-                discovery_rate = window_improvements / 100
-                self.emitter_curriculum.update(discovery_rate)
-                window_improvements = 0
-            
-            # Progress
-            if verbose and (iteration + 1) % 100 == 0:
-                n_leaves = self.root.count_leaves()
-                n_elites = self.root.count_elites()
-                
-                print(f"Iteration {iteration + 1}/{iterations}: "
-                      f"Leaves={n_leaves}, Elites={n_elites}, "
-                      f"Subdivisions={self.subdivisions}, Improvements={self.improvements}")
-        
-        if verbose:
-            print()
-            print(f"Final grid: {self.root.count_leaves()} leaves, {self.root.count_elites()} elites")
-            print(f"Total subdivisions: {self.subdivisions}")
-            print(f"Total improvements: {self.improvements}")
-    
-    def _get_all_leaves(self) -> List[GridNode]:
-        """Get all leaf nodes in the tree."""
-        leaves = []
-        
-        def traverse(node):
-            if node.is_leaf:
-                leaves.append(node)
-            else:
-                for child in node.children:
-                    traverse(child)
-        
-        traverse(self.root)
-        return leaves
-    
+            print(f"Evaluations: {self.evaluations}, VM ticks: {self.vm_ticks}, "
+                  f"subdivisions: {self.subdivisions}")
+
     def _mutate(self, genome: str, rate: float = 0.1) -> str:
-        """Mutate genome."""
+        """Replace eligible instructions while preserving structural positions."""
         code = list(genome)
-        for i in range(len(code)):
-            if self.mutation_rng.random() < rate:
-                code[i] = SAFE_OPS[self.mutation_rng.integers(len(SAFE_OPS))]
-        
+        for i, op in enumerate(code):
+            if op in MUTATION_CHOICES and self.mutation_rng.random() < rate:
+                choices = MUTATION_CHOICES[op]
+                code[i] = choices[self.mutation_rng.integers(len(choices))]
         return ''.join(code)
-    
+
     def get_best_elite(self) -> Optional[Elite]:
-        """Get elite with highest fitness."""
-        all_leaves = self._get_all_leaves()
-        all_elites = []
-        for leaf in all_leaves:
-            all_elites.extend(leaf.elites)
-        
-        if not all_elites:
-            return None
-        
-        return max(all_elites, key=lambda e: e.fitness)
-    
+        return min((node.champion for node in self.leaves.values()),
+                   key=champion_order, default=None)
+
     def export_grid(self, filepath: str):
-        """Export grid to JSON."""
-        all_leaves = self._get_all_leaves()
-        
+        """Export the complete archive, including original descriptor values."""
+        records = sorted((record for node in self.leaves.values() for record in node.history),
+                         key=lambda record: record.evaluation_id)
+        coarse_capacity = self.initial_bins ** self.n_dims
         data = {
+            'schema_version': 2,
             'config': {
                 'n_dims': self.n_dims,
+                'axes': list(MANUAL_AXES) + (['aurora_1', 'aurora_2'] if self._model else []),
+                'axis_bounds': [float(self.axis_edges[0]), float(self.axis_edges[-1])],
                 'initial_bins': self.initial_bins,
                 'max_depth': self.max_depth,
                 'occupancy_threshold': self.occupancy_threshold,
-                'improvement_delta': self.improvement_delta
+                'improvement_delta': self.improvement_delta,
+                'steps_per_eval': self.steps_per_eval,
+                'seed': self.seed,
+                'goal_region_mode': 'frozen_latent' if self._model else 'manual_coarse_fallback',
+                'schedule_window_size': SCHEDULE_WINDOW,
             },
             'stats': {
                 'evaluations': self.evaluations,
+                'offspring_evaluations': self.offspring_evaluations,
+                'vm_ticks': self.vm_ticks,
+                'occupied_coarse_bins': len({path[0] for path in self.leaves}),
+                'occupied_adaptive_leaves': len(self.leaves),
+                'logical_coarse_capacity': coarse_capacity,
+                'logical_leaf_capacity': coarse_capacity + self.subdivisions * (2 ** self.n_dims - 1),
                 'improvements': self.improvements,
                 'subdivisions': self.subdivisions,
-                'n_leaves': len(all_leaves),
-                'n_elites': sum(len(leaf.elites) for leaf in all_leaves)
+                'n_leaves': len(self.leaves),
+                'n_elites': len(self.leaves),
             },
+            'schedule_updates': self.schedule_updates,
+            'region_visits': [
+                {'region': region, 'visits': visits}
+                for region, visits in sorted(self.region_visits.items())
+            ],
             'leaves': [
                 {
-                    'level': leaf.level,
-                    'cell_id': leaf.cell_id,
+                    'level': len(path) - 1,
+                    'cell_id': path,
                     'bounds': leaf.bounds.tolist(),
-                    'n_elites': len(leaf.elites),
-                    'best_fitness': max((e.fitness for e in leaf.elites), default=0.0)
+                    'n_elites': 1,
+                    'best_fitness': leaf.champion.fitness,
+                    'champion_id': leaf.champion.evaluation_id,
+                    'evaluation_ids': [record.evaluation_id for record in leaf.history],
                 }
-                for leaf in all_leaves
-            ]
+                for path, leaf in sorted(self.leaves.items())
+            ],
+            'evaluations': [
+                {**vars(record), 'descriptors': record.descriptors.tolist()} for record in records
+            ],
         }
-        
-        with open(filepath, 'w') as f:
-            json.dump(data, f, indent=2)
-        
-        print(f"Exported grid to {filepath}")
+        output = Path(filepath)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open('w') as f:
+            json.dump(data, f, indent=2, allow_nan=False)
 
 
 def main():
@@ -494,7 +418,10 @@ def main():
                        help='Maximum subdivision depth')
     parser.add_argument('--seed', type=int, default=42,
                        help='RNG seed')
-    parser.add_argument('--output', default='/home/ubuntu/chaosbf/output/zoom_grid',
+    parser.add_argument('--steps', type=int, default=2000, help='VM ticks per evaluation')
+    parser.add_argument('--n-dims', type=int, choices=(4, 6), default=4)
+    parser.add_argument('--model', help='Trained AURORA .npz model for 6D mode')
+    parser.add_argument('--output', default='zoom_grid',
                        help='Output prefix')
     
     args = parser.parse_args()
@@ -508,11 +435,15 @@ def main():
     ]
     
     # Run
-    zgme = ZoomGridMAPElites(
-        initial_bins=args.initial_bins,
-        max_depth=args.max_depth,
-        seed=args.seed
-    )
+    try:
+        zgme = ZoomGridMAPElites(
+            n_dims=args.n_dims, initial_bins=args.initial_bins, max_depth=args.max_depth,
+            steps_per_eval=args.steps, seed=args.seed, model_path=args.model
+        )
+        if args.iterations < 0:
+            raise ValueError("Iterations must be nonnegative.")
+    except (OSError, TypeError, ValueError, KeyError, BadZipFile) as exc:
+        parser.error(str(exc))
     
     zgme.run(
         initial_genomes=seeds,

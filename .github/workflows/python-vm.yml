@@ -18,6 +18,6 @@ jobs:
       - name: Check the VM and measured fixtures
         working-directory: chaosbf/tests
         run: |
-          python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures
+          python -m unittest -v test_passive_vm test_pid_controller test_cost_policy test_mutation_policy test_vm_fixtures test_zoom_grid
           python validation_suite.py --verbose
           python pid_trace.py | diff -u ../docs/pid_trace.csv -
