@@ -16,6 +16,7 @@ import numpy as np
 
 from grid_archive import validate_archive
 from zoom_grid_map_elites import ZoomGridMAPElites
+from chaosbf_v3 import COST_POLICY
 
 SOURCE = Path(__file__).resolve().parent
 TEMPLATE = SOURCE / "observatory"
@@ -42,6 +43,7 @@ class RunConfig:
     improvement_delta: float = 0.1
     use_metropolis: bool = True
     founders: tuple[str, ...] = FOUNDERS
+    cost_policy: int = COST_POLICY
 
 
 def canonical_json(recording):
@@ -91,6 +93,8 @@ def record_run(config):
             "mutation_accepts": stats["metropolis_accepts"],
             "mutation_rejects": stats["metropolis_rejects"],
             "learning_credit": stats["learning_credit_total"],
+            "write_energy_credit": stats["write_energy_credit"],
+            "write_energy_debit": stats["write_energy_debit"],
             "complexity_ema": stats["dK_dt_ema"],
             "energy_window_used": vm.E_window_used,
             "energy_window_ticks": vm.E_window_steps,
@@ -106,6 +110,7 @@ def record_run(config):
         initial_bins=config.bins, max_depth=config.depth, steps_per_eval=config.steps,
         occupancy_threshold=config.occupancy_threshold, improvement_delta=config.improvement_delta,
         seed=config.seed, use_metropolis=config.use_metropolis, observe_vm=capture_vm,
+        cost_policy=config.cost_policy,
         observe_admission=capture_admission,
     )
     search.run(list(config.founders), iterations=config.offspring, E=config.energy,
@@ -132,6 +137,7 @@ def validate_recording(recording):
             or config["initial_bins"] != run["bins"] or config["max_depth"] != run["depth"]
             or config["occupancy_threshold"] != run["occupancy_threshold"]
             or config["improvement_delta"] != run["improvement_delta"]
+            or archive["contract"]["cost_policy"] != run.get("cost_policy", COST_POLICY)
             or archive["contract"]["vm_options"]["use_metropolis"] is not run["use_metropolis"]):
         raise ValueError("Recording and archive configuration or event counts disagree.")
 
@@ -148,6 +154,7 @@ def validate_recording(recording):
         seed=run["seed"], initial_bins=run["bins"], max_depth=run["depth"],
         occupancy_threshold=config["occupancy_threshold"], improvement_delta=config["improvement_delta"],
         steps_per_eval=run["steps"], use_metropolis=run["use_metropolis"],
+        cost_policy=run.get("cost_policy", COST_POLICY),
     )
     champions = set()
     ticks = 0
@@ -240,7 +247,7 @@ def main():
     record = commands.add_parser("record", help="Run the reference search or override its configuration")
     record.add_argument("--output", type=Path, required=True)
     for name in ("seed", "offspring", "energy", "temperature", "steps", "bins", "depth",
-                 "occupancy_threshold", "improvement_delta"):
+                 "occupancy_threshold", "improvement_delta", "cost_policy"):
         default = getattr(defaults, name)
         record.add_argument(f"--{name.replace('_', '-')}", type=type(default), default=default)
     record.add_argument("--metropolis", action=argparse.BooleanOptionalAction, default=defaults.use_metropolis)

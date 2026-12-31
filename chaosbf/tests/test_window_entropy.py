@@ -1,6 +1,6 @@
 """Controlled write fixtures for the opt-in window entropy policy."""
 import csv
-from math import isclose
+from math import log2
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -42,7 +42,7 @@ class WindowEntropy(unittest.TestCase):
             cases = list(csv.DictReader(source))
         for policy in (2, 3):
             evidence = []
-            vm = ChaosBFv3("+ ,".replace(" ", ""), cost_policy=policy, E=200, T=1,
+            vm = ChaosBFv3("+,", cost_policy=policy, E=200, T=1,
                            tape_size=2, seed=0, use_pid=False, use_variance_shaping=False,
                            observe_write=evidence.append)
             for row in (case for case in cases if int(case["policy"]) == policy):
@@ -98,6 +98,38 @@ class WindowEntropy(unittest.TestCase):
             control.run(result)
         self.assertEqual(len(result.failures), 1)
         self.assertFalse(result.errors)
+
+    def test_fixed_radius_and_old_policy_branch_behavior(self):
+        for address in (0, 9, 19):
+            events = []
+            vm = ChaosBFv3('+', cost_policy=3, E=200, T=1, tape_size=20,
+                           seed=0, use_pid=False, w=1, observe_write=events.append)
+            vm.p = address
+            vm.step()
+            length = min(20, address + 9) - max(0, address - 8)
+            probability = 1 / length
+            entropy = -probability * log2(probability) - (1 - probability) * log2(1 - probability)
+            self.assertAlmostEqual(events[0]['delta_entropy'], entropy)
+        for policy in (1, 2):
+            vm = ChaosBFv3('{', cost_policy=policy, E=200, T=1,
+                           tape_size=2, seed=0, use_pid=False)
+            with patch.object(vm.rng, 'random', return_value=0):
+                vm.step()
+            self.assertEqual(vm.E, 197)
+
+    def test_learning_and_sensing_have_separate_ledgers(self):
+        vm = self.vm("+=" + "+-" * 20)
+        vm.step()
+        self.assertEqual(vm.E, 198.5)
+        vm.step()
+        self.assertEqual(vm.E, 208.5)
+        self.assertEqual(vm.learning_credit_total, 10)
+        self.assertEqual((vm.write_energy_credit, vm.write_energy_debit), (0.5, 0))
+
+        vm = self.vm("+:;")
+        vm.run(3)
+        self.assertEqual(vm.S, 1)
+        self.assertEqual(vm.E, 198.5)
 
     def test_grid_policy_roundtrip(self):
         for search in (ZoomGridMAPElites(seed=0, steps_per_eval=5, cost_policy=3),
