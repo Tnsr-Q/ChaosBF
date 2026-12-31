@@ -64,3 +64,25 @@ and [browser verification](https://github.com/Tnsr-Q/ChaosBF/issues/21)
 remain open.
 
 [MIT license](../LICENSE)
+
+## Live browser regression
+
+The [browser workflow](../.github/workflows/wasm-browser.yml) serves the
+committed demo and checks its lifecycle in desktop Chromium and Chromium's
+iPhone 13 touch emulation. It verifies the actual fetched WASM SHA-256 against
+the committed file. A missing-module control must reach the worker's error
+state. CI uploads logs, version information and screenshots for both success
+and failure.
+
+From `chaosbf_wasm/`, install Playwright 1.62.0 and its Chromium browser, then
+run the checks against a locally served `www/` directory:
+
+```sh
+npm install --no-save --no-package-lock playwright@1.62.0
+npx playwright install chromium
+python3 -m http.server 18765 --bind 127.0.0.1 --directory www &
+CHAOSBF_URL=http://127.0.0.1:18765/ CHAOSBF_EVIDENCE=browser-evidence node tests/check-browser.cjs
+```
+
+The mobile profile is emulated. Physical iPhone Safari evidence is tracked
+separately in the Phase 2 tracker.

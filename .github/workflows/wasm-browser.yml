@@ -1,0 +1,61 @@
+name: Live WASM browser lifecycle
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+        working-directory: chaosbf_wasm
+    env:
+      CHAOSBF_EVIDENCE: ${{ runner.temp }}/wasm-browser
+      CHAOSBF_URL: http://127.0.0.1:18765/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned browser tooling
+        run: |
+          npm install --no-save --no-package-lock playwright@1.62.0
+          npx playwright install --with-deps chromium
+      - name: Test the served demo and the missing-module control
+        run: |
+          mkdir -p "$CHAOSBF_EVIDENCE"
+          {
+            git rev-parse HEAD
+            node --version
+            npx playwright --version
+            sha256sum www/chaosbf_wasm.wasm
+            echo 'iPhone 13 profile uses Chromium touch emulation'
+          } | tee "$CHAOSBF_EVIDENCE/environment.txt"
+          python3 -m http.server 18765 --bind 127.0.0.1 --directory www > "$CHAOSBF_EVIDENCE/server.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..50}; do
+            if curl --fail --silent "$CHAOSBF_URL" >/dev/null; then break; fi
+            sleep 0.1
+          done
+          curl --fail --silent "$CHAOSBF_URL" >/dev/null
+          timeout 90s node tests/check-browser.cjs 2>&1 | tee "$CHAOSBF_EVIDENCE/browser.log"
+          if CHAOSBF_BLOCK_WASM=1 timeout 30s node tests/check-browser.cjs > "$CHAOSBF_EVIDENCE/missing-module.log" 2>&1; then
+            echo 'Missing-module control unexpectedly passed' >&2
+            exit 1
+          fi
+          cat "$CHAOSBF_EVIDENCE/missing-module.log"
+          grep -F 'INTENTIONAL_FAILURE: missing module reported by worker' "$CHAOSBF_EVIDENCE/missing-module.log"
+      - name: Publish logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-wasm-browser
+          path: ${{ runner.temp }}/wasm-browser/
+          if-no-files-found: error
