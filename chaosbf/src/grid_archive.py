@@ -17,7 +17,7 @@ class ArchiveInspection:
 
     def champions(self):
         """Yield (cell coordinates, saved champion) where the file identifies one."""
-        if 'elites' in self.data:
+        if self.data.get('schema_version') != ARCHIVE_VERSION and 'elites' in self.data:
             for cell, record in self.data['elites'].items():
                 yield cell, record
             return
@@ -54,6 +54,8 @@ def validate_archive(data):
 
     if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != ARCHIVE_VERSION:
         fail("schema_version", "unsupported archive version")
+    if "elites" in data:
+        fail("elites", "legacy champions cannot coexist with v3 leaves")
     runner = field(data, "runner", "archive")
     if runner not in ("zoom_grid", "fixed_grid"):
         fail("runner", "unsupported grid runner")
@@ -89,6 +91,10 @@ def validate_archive(data):
             fail("contract.model.sha256", "expected a SHA-256 identity")
     axes = MANUAL_AXES + (LATENT_AXES if model is not None else ())
     config = field(data, "config", "archive")
+    integer(field(config, "seed", "config"), "config.seed")
+    # The earliest v3 writers predate both run budgets and the gate option.
+    if "run_budgets" in config and "use_metropolis" not in options:
+        fail("contract.vm_options.use_metropolis", "required for runs with budget metadata")
     if field(config, "axes", "config") != list(axes):
         fail("config.axes", "incompatible feature ordering")
     if field(config, "axis_bounds", "config") not in ([-3.0, 3.0], (-3.0, 3.0)):
@@ -248,14 +254,24 @@ def validate_archive(data):
                     fail(path + ".cell_id", f"does not contain evaluations[{rid}]")
                 low = [m if bit else l for l, m, bit in zip(low, middle, bits)]
                 high = [h if bit else m for h, m, bit in zip(high, middle, bits)]
-        if field(leaf, "champion_id", path) != min(ids, key=lambda rid: (-records[rid]["fitness"], rid)):
+        champion = integer(field(leaf, "champion_id", path), path + ".champion_id")
+        if champion != min(ids, key=lambda rid: (-records[rid]["fitness"], rid)):
             fail(path + ".champion_id", "does not match the deterministic champion")
+        if "best_fitness" in leaf:
+            best = finite(leaf["best_fitness"], path + ".best_fitness")
+            if best != records[champion]["fitness"]:
+                fail(path + ".best_fitness", "does not match the champion fitness")
+        if "n_elites" in leaf and integer(leaf["n_elites"], path + ".n_elites") != 1:
+            fail(path + ".n_elites", "expected one champion per occupied cell")
         membership.update(ids)
     if membership != Counter(range(len(records))):
         fail("leaves", "each evaluation must belong to exactly one cell")
     if any(cell[:n] in cells for cell in cells for n in range(1, len(cell))):
         fail("leaves", "overlapping ancestor and descendant cells")
     if runner == "zoom_grid":
+        for name in ("n_leaves", "n_elites"):
+            if name in stats and integer(stats[name], "stats." + name) != len(leaves):
+                fail("stats." + name, "does not match occupied leaf count")
         coarse_count = len({cell[0] for cell in cells})
         if integer(field(stats, "occupied_coarse_bins", "stats"), "stats.occupied_coarse_bins") != coarse_count:
             fail("stats.occupied_coarse_bins", "does not match occupied coarse bins")

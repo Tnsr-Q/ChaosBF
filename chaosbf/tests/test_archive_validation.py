@@ -85,5 +85,56 @@ class StrictArchive(unittest.TestCase):
             validate_archive(archive)
 
 
+class ArchiveBoundaries(unittest.TestCase):
+    def setUp(self):
+        self.search = ZoomGridMAPElites(seed=0, steps_per_eval=60)
+        self.search.run(["+."], iterations=2, verbose=False)
+        self.snapshot = self.search.archive_data()
+
+    def test_v3_cannot_shadow_validated_champions_with_legacy_elites(self):
+        import json
+        legacy = {"elites": {"imaginary": {"genome": "+++", "fitness": 1e7}}}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "archive.json"
+            path.write_text(json.dumps(legacy))
+            self.assertEqual(list(read_archive(path).champions()), list(legacy["elites"].items()))
+            path.write_text(json.dumps({**self.snapshot, **legacy}))
+            with self.assertRaisesRegex(ValueError, "elites"):
+                read_archive(path)
+
+    def test_export_does_not_change_when_search_continues(self):
+        saved = deepcopy(self.snapshot)
+        self.search.run([], iterations=100, verbose=False)
+        self.assertEqual(self.snapshot["config"], saved["config"])
+        self.assertEqual(self.snapshot["schedule_updates"], saved["schedule_updates"])
+        validate_archive(self.snapshot)
+        validate_archive(self.search.archive_data())
+
+    def test_summary_fields_are_consistent_and_typed(self):
+        for key, value in (("best_fitness", 1e7), ("n_elites", 7), ("champion_id", False)):
+            data = deepcopy(self.snapshot)
+            leaf = next(leaf for leaf in data["leaves"] if leaf["champion_id"] == 0)
+            leaf[key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                validate_archive(data)
+        for key in ("n_leaves", "n_elites"):
+            data = deepcopy(self.snapshot)
+            data["stats"][key] += 1
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                validate_archive(data)
+
+    def test_current_run_provenance_and_older_v3(self):
+        data = deepcopy(self.snapshot)
+        del data["config"]["seed"]
+        with self.assertRaisesRegex(ValueError, "config.seed"):
+            validate_archive(data)
+        del self.snapshot["contract"]["vm_options"]["use_metropolis"]
+        with self.assertRaisesRegex(ValueError, "use_metropolis"):
+            validate_archive(self.snapshot)
+        # Earlier v3 exports predate both budget metadata and the gate flag.
+        del self.snapshot["config"]["run_budgets"]
+        validate_archive(self.snapshot)
+
+
 if __name__ == "__main__":
     unittest.main()

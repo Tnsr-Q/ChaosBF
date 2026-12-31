@@ -392,7 +392,7 @@ class ZoomGridMAPElites:
                 'goal_region_mode': 'frozen_latent' if self._model else 'manual_coarse_fallback',
                 'schedule_window_size': SCHEDULE_WINDOW,
                 'emitter_policy': self.emitter_curriculum.policy,
-                'run_budgets': self.run_budgets,
+                'run_budgets': [budget.copy() for budget in self.run_budgets],
             },
             'stats': {
                 'evaluations': self.evaluations,
@@ -407,7 +407,7 @@ class ZoomGridMAPElites:
                 'n_leaves': len(self.leaves),
                 'n_elites': len(self.leaves),
             },
-            'schedule_updates': self.schedule_updates,
+            'schedule_updates': [update.copy() for update in self.schedule_updates],
             'region_visits': [
                 {'region': region, 'visits': visits}
                 for region, visits in sorted(self.region_visits.items())
