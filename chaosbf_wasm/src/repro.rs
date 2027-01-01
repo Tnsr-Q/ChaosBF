@@ -56,6 +56,7 @@ impl RunManifest {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub write_ledger: crate::thermo::WriteLedger,
+    pub ip: usize,
     pub step: u32,
     pub e: f32,
     pub t: f32,
@@ -73,6 +74,7 @@ impl Snapshot {
     pub fn from_state(state: &SimState) -> Self {
         Self {
             write_ledger: state.write_ledger,
+            ip: state.ip,
             step: state.steps,
             e: state.e,
             t: state.t,
@@ -84,8 +86,7 @@ impl Snapshot {
             // reproducibility with memory efficiency. Most ChaosBF programs use
             // a small working set near the tape origin. Full 64KB tape snapshots
             // would consume excessive memory for marginal reproducibility gains.
-            // For full-fidelity reproduction, use the snapshot interval of ~100 steps
-            // which captures tape evolution over time rather than complete state.
+            // More frequent snapshots do not recover omitted tape or RNG state.
             tape: state.mem[..state.mem_size.min(1024)].to_vec(),
             ptr: state.ptr,
             output_len: state.output_len,
@@ -95,6 +96,7 @@ impl Snapshot {
 
     pub fn restore_to(&self, state: &mut SimState) {
         state.write_ledger = self.write_ledger;
+        state.ip = self.ip;
         state.steps = self.step;
         state.e = self.e;
         state.t = self.t;
@@ -180,7 +182,13 @@ impl ReproSpine {
 
     /// Start a reproducible run
     pub fn start_run(&mut self, state: &SimState, run_id: String) {
+        self.reset_run();
         self.manifest = Some(RunManifest::new(state, run_id));
+    }
+
+    /// Drop all run-specific data while keeping the recording configuration.
+    pub fn reset_run(&mut self) {
+        self.manifest = None;
         self.snapshots.clear();
         self.crash_capsule = None;
     }
@@ -238,6 +246,26 @@ impl ReproSpine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_rewind_write_and_reset() {
+        let mut state = SimState::new(0, 2, 1, b"+,".to_vec());
+        state.t = 1.0;
+        assert!(state.set_cost_policy(3.0));
+        let mut repro = ReproSpine::new(1000, false);
+        repro.start_run(&state, "test".into());
+        state.step();
+        repro.snapshot(&state);
+        state.step();
+        let second = state.write_ledger;
+        assert!(repro.rewind(&mut state, 1));
+        state.step();
+        assert_eq!(state.mem[0], 0);
+        assert_eq!(state.write_ledger, second);
+        repro.reset_run();
+        assert!(repro.manifest.is_none());
+        assert!(!repro.rewind(&mut state, 1));
+    }
 
     #[test]
     fn test_snapshot_restore() {

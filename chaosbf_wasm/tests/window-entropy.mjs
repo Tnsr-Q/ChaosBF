@@ -91,7 +91,37 @@ function checkWrite(wasm, code, width, seed, expectedByte, pointer = 0, temperat
   });
 }
 
+// Reuse one direct WASM instance. The browser worker creates a new one on reset.
+function checkRewindBoundaries(module) {
+  const wasm = new WebAssembly.Instance(module).exports;
+  initialize(wasm, '+,');
+  assert.equal(wasm.set_cost_policy(3), 1);
+  wasm.repro_init(1000, false);
+  wasm.step_sim(1);
+  wasm.repro_snapshot();
+  assert.equal(wasm.repro_snapshot_count(), 1);
+  const first = ledger(wasm);
+  wasm.step_sim(1);
+  const second = ledger(wasm);
+  const secondEnergy = energy(wasm);
+  assert.equal(wasm.repro_rewind(1), 1);
+  assert.deepEqual(ledger(wasm), first);
+  wasm.step_sim(1);
+  assert.equal(energy(wasm), secondEnergy);
+  assert.deepEqual(ledger(wasm), second, 'rewind must execute comma again');
+  assert.equal(new Uint8Array(wasm.memory.buffer, wasm.get_mem_ptr(), 2)[0], 0);
+
+  initialize(wasm, '..');
+  wasm.step_sim(1);
+  assert.equal(wasm.repro_snapshot_count(), 0, 'reset must discard old snapshots');
+  assert.equal(wasm.repro_rewind(1), 0, 'a previous run cannot restore policy 3');
+  assert.deepEqual(ledger(wasm), [0, 0, 0, 0, 0, 0, 0]);
+  wasm.repro_snapshot();
+  assert.equal(wasm.repro_snapshot_count(), 1, 'snapshot configuration survives reset');
+}
+
 export function checkEntropy(module) {
+  checkRewindBoundaries(module);
   const wasm = new WebAssembly.Instance(module).exports;
   assert.equal(wasm.set_cost_policy(3), 0);
   verifyInverse(wasm, '+,');

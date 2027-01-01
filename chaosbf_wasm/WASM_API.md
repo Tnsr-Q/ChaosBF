@@ -297,9 +297,9 @@ size_t repro_snapshot_count()
 bool repro_rewind(uint32_t target_step)
 ```
 
-Publication-hard reproducibility with snapshots, manifests, and rewind capability.
+Use snapshots for diagnostics. Calling `init_sim` clears earlier snapshots, the manifest and the crash capsule while preserving the recording configuration.
 
-**Note**: Snapshots save first 1KB of tape for memory efficiency. Full state captured every `snapshot_interval` steps.
+Rewind restores the instruction pointer, write ledger and at most the first 1,024 tape bytes. Snapshots omit RNG state and other execution state at every interval. For exact replay, start from the original inputs, seed and cost policy.
 
 ## Validation API
 

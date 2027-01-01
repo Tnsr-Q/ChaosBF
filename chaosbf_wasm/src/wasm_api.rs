@@ -104,6 +104,11 @@ pub extern "C" fn init_sim(
     state.t = t0;
     state.update_free_energy();
 
+    REPRO.with(|cell| {
+        if let Some(repro) = cell.borrow_mut().as_mut() {
+            repro.reset_run();
+        }
+    });
     SIM.with(|sim_cell| {
         *sim_cell.borrow_mut() = Some(state);
     });
