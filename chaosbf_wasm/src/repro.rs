@@ -55,6 +55,8 @@ impl RunManifest {
 /// State snapshot for rewind
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    pub write_ledger: crate::thermo::WriteLedger,
+    pub ip: usize,
     pub step: u32,
     pub e: f32,
     pub t: f32,
@@ -71,6 +73,8 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn from_state(state: &SimState) -> Self {
         Self {
+            write_ledger: state.write_ledger,
+            ip: state.ip,
             step: state.steps,
             e: state.e,
             t: state.t,
@@ -82,8 +86,7 @@ impl Snapshot {
             // reproducibility with memory efficiency. Most ChaosBF programs use
             // a small working set near the tape origin. Full 64KB tape snapshots
             // would consume excessive memory for marginal reproducibility gains.
-            // For full-fidelity reproduction, use the snapshot interval of ~100 steps
-            // which captures tape evolution over time rather than complete state.
+            // More frequent snapshots do not recover omitted tape or RNG state.
             tape: state.mem[..state.mem_size.min(1024)].to_vec(),
             ptr: state.ptr,
             output_len: state.output_len,
@@ -92,6 +95,8 @@ impl Snapshot {
     }
 
     pub fn restore_to(&self, state: &mut SimState) {
+        state.write_ledger = self.write_ledger;
+        state.ip = self.ip;
         state.steps = self.step;
         state.e = self.e;
         state.t = self.t;
@@ -177,7 +182,13 @@ impl ReproSpine {
 
     /// Start a reproducible run
     pub fn start_run(&mut self, state: &SimState, run_id: String) {
+        self.reset_run();
         self.manifest = Some(RunManifest::new(state, run_id));
+    }
+
+    /// Drop all run-specific data while keeping the recording configuration.
+    pub fn reset_run(&mut self) {
+        self.manifest = None;
         self.snapshots.clear();
         self.crash_capsule = None;
     }
@@ -237,8 +248,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_rewind_write_and_reset() {
+        let mut state = SimState::new(0, 2, 1, b"+,".to_vec());
+        state.t = 1.0;
+        assert!(state.set_cost_policy(3.0));
+        let mut repro = ReproSpine::new(1000, false);
+        repro.start_run(&state, "test".into());
+        state.step();
+        repro.snapshot(&state);
+        state.step();
+        let second = state.write_ledger;
+        assert!(repro.rewind(&mut state, 1));
+        assert_eq!(state.ip, 1);
+        state.step();
+        assert_eq!(state.mem[0], 0);
+        assert_eq!(state.write_ledger, second);
+        repro.reset_run();
+        assert!(repro.manifest.is_none());
+        assert!(!repro.rewind(&mut state, 1));
+    }
+
+    #[test]
+    fn reset_discards_crash_data_and_keeps_capture_settings() {
+        let mut state = SimState::new(0, 2, 1, b"+,".to_vec());
+        let mut repro = ReproSpine::new(2, true);
+        repro.start_run(&state, "previous".into());
+        repro.write_crash_capsule(&state, "previous".into(), Some("first run".into()));
+        assert!(repro.export_crash_capsule().is_some());
+
+        repro.reset_run();
+        assert!(repro.export_crash_capsule().is_none());
+        state.step();
+        repro.maybe_snapshot(&state);
+        assert_eq!(repro.snapshot_count(), 0);
+        state.step();
+        repro.maybe_snapshot(&state);
+        assert_eq!(repro.snapshot_count(), 1);
+        repro.write_crash_capsule(&state, "next".into(), None);
+        assert_eq!(repro.crash_capsule.unwrap().run_id, "next");
+    }
+
+    #[test]
     fn test_snapshot_restore() {
         let mut state = SimState::new(42, 256, 256, vec![b'+', b'+', b'.']);
+        assert!(state.set_cost_policy(3.0));
+        state.step();
         state.steps = 100;
         state.e = 150.0;
         state.t = 0.7;
@@ -246,6 +300,7 @@ mod tests {
         let snapshot = Snapshot::from_state(&state);
 
         // Modify state
+        state.step();
         state.steps = 200;
         state.e = 100.0;
         state.t = 0.5;
@@ -253,6 +308,7 @@ mod tests {
         // Restore
         snapshot.restore_to(&mut state);
 
+        assert_eq!(state.write_ledger, snapshot.write_ledger);
         assert_eq!(state.steps, 100);
         assert_eq!(state.e, 150.0);
         assert_eq!(state.t, 0.7);

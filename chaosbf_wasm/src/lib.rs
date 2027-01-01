@@ -5,8 +5,8 @@
 //! Energy is simulated. The branch metric records hit frequency for `{` trials,
 //! independent of Lyapunov analysis. Replications count genome bank copies.
 //!
-//! Phase 1 is under review. Temporal descriptor training, divergence-based
-//! routing and window entropy accounting remain open Phase 2 work.
+//! Phase 1 is under review. Temporal descriptor training and divergence-based
+//! routing remain open Phase 2 work. Window write accounting is opt-in.
 //! See the [release tracker](https://github.com/Tnsr-Q/ChaosBF/issues/11)
 //! for the verification status of the runtime and browser demo.
 

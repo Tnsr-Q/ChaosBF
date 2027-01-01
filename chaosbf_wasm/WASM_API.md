@@ -53,6 +53,67 @@ Initializes the simulation state. Call this before stepping or reading simulatio
 - `e0`: Initial energy
 - `t0`: Initial temperature
 
+### Optional window entropy accounting
+
+Each `init_sim` starts a fresh ledger in mode 0, including when the seed is
+zero. After initialization and before stepping, call `set_cost_policy(3)`
+to opt into the Python policy 3 write rule. The function accepts an f64
+and returns 1 on success. Unsupported IDs, fractions, nonfinite values,
+calls before initialization and changes after execution starts return 0
+and preserve the current mode. Pass 0 to select legacy WASM accounting.
+
+The worker accepts `costPolicy` in every reset payload. Omitting it selects
+0. Each frame includes a separate `writeLedger` object. Direct WASM clients
+can call `get_write_ledger_v1_ptr()` to refresh a seven-element Float64Array.
+
+| Index | Worker field | Value |
+|---|---|---|
+| 0 | policy | 0 for legacy WASM or 3 for window entropy |
+| 1 | writes | Executed writes, including no-ops and successful branch XOR |
+| 2, 3 | credit, debit | Cumulative positive and negative adjustment magnitudes |
+| 4, 5 | beforeBits, afterBits | Last write's Shannon entropy in bits |
+| 6 | adjustment | Signed energy change due to that write alone |
+
+All fields after the policy start at zero. Legacy mode counts writes and
+leaves entropy and energy fields at zero. Reads and missed branches preserve
+the entire ledger. The metrics and telemetry layouts stay at 20 floats and
+12 doubles respectively.
+
+Policy 3 measures up to eight neighbors on each side of the current cell,
+clipped at the logical tape boundaries. It adds
+`min(0.5, T * (afterBits - beforeBits))` at the write, after base cost and
+before the periodic controller update. The VM tracks energy as f32 and the
+ledger as f64. The separate `:` sensor retains its original units of nats.
+
+### Reproducing the controlled writes
+
+From `chaosbf_wasm`, use the pinned Rust 1.90.0 toolchain and Node 24.
+
+```sh
+rustup target add wasm32-unknown-unknown
+RUST_MIN_STACK=16777216 cargo test --release
+cargo build --release --target wasm32-unknown-unknown
+node tests/check-wasm.mjs
+```
+
+The Rust and WASM workflow publishes the revision, toolchain, module hashes,
+per-case errors and omitted-write control in `phase1-rust-wasm`. Both native
+and Node tests read the Python `window_entropy.csv` fixture. On two cells
+with E=200 and T=1, `+,` gives the following energies.
+
+| Runtime | After + | After comma |
+|---|---:|---:|
+| WASM legacy | 198 | 197 |
+| Python policy 2 | 198 | 196.5 |
+| Python and WASM policy 3 | 198.5 | 196.5 |
+
+The tests compare controlled writes at absolute tolerance 1e-5. The base
+changes for `+` and comma are −2 and −1 in both runtimes. Other base
+changes differ, for example WASM charges +1 for `-` and Python policy 3
+charges −2. WASM uses PCG32 for branch draws and Python uses its own stream.
+The agreement covers the entropy rule on matched writes. Full evolutionary
+trajectories can diverge.
+
 ### Execution
 
 ```c
@@ -236,9 +297,9 @@ size_t repro_snapshot_count()
 bool repro_rewind(uint32_t target_step)
 ```
 
-Publication-hard reproducibility with snapshots, manifests, and rewind capability.
+Use snapshots for diagnostics. Calling `init_sim` clears earlier snapshots, the manifest and the crash capsule while preserving the recording configuration.
 
-**Note**: Snapshots save first 1KB of tape for memory efficiency. Full state captured every `snapshot_interval` steps.
+Rewind restores the instruction pointer, write ledger and at most the first 1,024 tape bytes. Snapshots omit RNG state and other execution state at every interval. For exact replay, start from the original inputs, seed and cost policy.
 
 ## Validation API
 
