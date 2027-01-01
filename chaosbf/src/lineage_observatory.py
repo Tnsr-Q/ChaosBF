@@ -230,12 +230,19 @@ def write_text(path, text):
 
 
 def build_html(recording):
-    validate_recording(recording)
+    if recording.get("kind") == "chaosbf_counterfactual":
+        # The experiment verifier also replays the embedded lineage.
+        from counterfactual import verify
+        verify(recording)
+    else:
+        validate_recording(recording)
+    scripts = "\n".join((TEMPLATE / name).read_text(encoding="utf-8")
+                        for name in ("evidence.js", "replay.js", "app.js"))
     html = (TEMPLATE / "index.html").read_text(encoding="utf-8")
     # JSON script data is inert, but literal markup could still close its tag.
     payload = json.dumps(canonical_json(recording)).replace("<", "\\u003c")
     for token, content in (("/* STYLES */", (TEMPLATE / "style.css").read_text(encoding="utf-8")),
-                           ("/* SCRIPT */", (TEMPLATE / "app.js").read_text(encoding="utf-8")),
+                           ("/* SCRIPT */", scripts),
                            ("/* RECORDING */", payload)):
         html = html.replace(token, content, 1)
     return html
@@ -255,7 +262,7 @@ def main():
     record.add_argument("--metropolis", action=argparse.BooleanOptionalAction, default=defaults.use_metropolis)
     record.add_argument("--founder", dest="founders", action="append", default=None,
                         help="Replace the default founders, in supplied order")
-    build = commands.add_parser("build", help="Embed a validated recording in one offline HTML file")
+    build = commands.add_parser("build", help="Embed a validated lineage or counterfactual recording in one offline HTML file")
     build.add_argument("recording", type=Path)
     build.add_argument("--output", type=Path, required=True)
     verify = commands.add_parser("verify", help="Validate and regenerate a recording for byte comparison")

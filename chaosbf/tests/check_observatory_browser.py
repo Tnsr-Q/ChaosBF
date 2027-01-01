@@ -6,11 +6,172 @@ import json
 import os
 import re
 from pathlib import Path
+from time import perf_counter
 
 from playwright.sync_api import expect, sync_playwright
 
 
-def check_browser(playwright, engine, html, reference, secondary, output):
+def check_replay(page, engine, activate, experiment, alternate, output):
+    """Exercise the UI against the on-disk VM records, including unequal terminal ticks."""
+    data = json.loads(experiment.read_text(encoding="utf-8"))
+    other = json.loads(alternate.read_text(encoding="utf-8"))
+    discovery, fresh, summary = data["discovery"], data["pairs"], data["summary"]
+    edge = data["edge"]
+    assert (edge["parent_id"], edge["child_id"]) == (539, 662)
+    seed = page.locator("#pair-seed")
+    tick = page.locator("#tick")
+    upload = page.locator("#open")
+    expect(page.locator("#edge")).to_have_value("662")
+    expect(page.locator("#parent-code del")).to_have_text("+")
+    expect(page.locator("#child-code mark")).to_have_text("?")
+    expect(page.locator("#edits")).to_contain_text("Opcode 14")
+    for role in ("parent", "child"):
+        expect(page.locator(f"#{role}-code")).to_have_text(edge[role + "_genome"])
+        expect(page.locator(f"#{role}-score")).to_have_text(f'{discovery[role]["fitness"]:.3f}')
+    expect(page.locator("#prediction")).to_be_visible()
+    expect(page.locator("#evidence")).to_be_hidden()
+    expect(page.locator("#pair-play")).to_have_text("Play")
+    assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    page.screenshot(path=output / f"{engine}-prediction.png", full_page=True)
+
+    page.locator('[data-choice="wins"]').press("Enter")
+    activate("reveal")
+    expect(page.locator("#verdict")).to_contain_text("predicted more wins")
+    for field in ("wins", "ties", "losses"):
+        expect(page.locator("#" + field)).to_have_text(str(summary[field]))
+    for field in ("mean", "median"):
+        assert abs(float(page.locator("#" + field).inner_text()) - summary[field + "_delta"]) < 0.00001
+    low, high = summary["mean_delta_interval"]
+    expect(page.locator("#interval")).to_have_text(f"[{low:+.5f}, {high:+.5f}]")
+    assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+    page.screenshot(path=output / f"{engine}-evidence.png", full_page=True)
+
+    # Use real range keys for the endpoints and check the earlier halt between samples.
+    tick.press("Home")
+    expect(tick).to_have_value("0")
+    expect(page.locator("#child-value")).to_have_text("0.000")
+    tick.press("ArrowRight")
+    expect(tick).to_have_value("1")
+    expect(page.locator("#child-time")).to_have_text("Tick 0")
+    tick.press("End")
+    assert discovery["child"]["ticks"] < discovery["parent"]["ticks"]
+    expect(tick).to_have_value(str(discovery["parent"]["ticks"]))
+    tick.fill(str(discovery["child"]["ticks"] + 1))
+    expect(page.locator("#child-time")).to_have_text(f'Halted at {discovery["child"]["ticks"]}')
+    expect(page.locator("#parent-time")).to_have_text("Tick 240")
+    tick.press("Home")
+    activate("pair-play")
+    expect(page.locator("#pair-play")).to_have_text("Pause")
+    page.wait_for_function("Number(document.querySelector('#tick').value) > 1")
+    activate("pair-play")
+    expect(page.locator("#pair-play")).to_have_text("Play")
+    frozen = tick.input_value()
+    page.wait_for_timeout(120)
+    assert tick.input_value() == frozen
+
+    # Drive each outcome button and every seed option. Batch the DOM reads for
+    # all three metrics to avoid hundreds of round trips through Playwright.
+    outcomes = page.locator("#outcomes button")
+    expect(outcomes).to_have_count(len(fresh))
+    if engine == "webkit":
+        outcomes.first.tap()
+    else:
+        outcomes.first.press("Enter")
+    expect(seed).to_have_value(str(fresh[0]["seed"]))
+    selected = outcomes.evaluate_all("""buttons => buttons.map(button => {
+        button.click();
+        return [document.querySelector("#pair-seed").value, button.className, button.ariaPressed];
+    })""")
+    for pair, selection in zip(fresh, selected, strict=True):
+        result = "win" if pair["delta"] > 0 else "loss" if pair["delta"] < 0 else "tie"
+        assert selection == [str(pair["seed"]), result, "true"], selection
+    expect(seed.locator("option")).to_have_count(len(fresh) + 1)
+    endpoints = 0
+    for pair in [discovery, *fresh]:
+        seed.select_option(str(pair["seed"]))
+        readings = page.evaluate("""() => {
+            const values = {};
+            for (const button of document.querySelectorAll("[data-metric]")) {
+                button.click();
+                values[button.dataset.metric] = ["parent", "child"].map(role => {
+                    const value = document.getElementById(role + "-value");
+                    return [value.textContent, value.title, document.getElementById(role + "-time").textContent];
+                });
+            }
+            return values;
+        }""")
+        assert set(readings) == {"info_per_energy", "energy", "output_length"}
+        for index, role in enumerate(("parent", "child")):
+            terminal = pair[role]["path"][-1]
+            for metric, values in readings.items():
+                shown, precise, stamp = values[index]
+                expected = terminal["stats"][metric]
+                assert float(precise) == expected, (pair["seed"], role, metric)
+                assert abs(float(shown.removesuffix(" B")) - expected) <= 0.000501
+                assert stamp == f'Halted at {terminal["tick"]}'
+            endpoints += 1
+
+    tick.fill("17")
+    with page.expect_download() as result:
+        activate("download")
+    saved = output / f"{engine}-selection.json"
+    result.value.save_as(saved)
+    exported = json.loads(saved.read_text(encoding="utf-8"))
+    assert json.loads(exported["recording_text"]) == data
+    assert exported["selection"] == dict(child=662, seed=fresh[-1]["seed"], tick=17,
+                                         metric="output_length", revealed=True)
+
+    activate("pair-play")
+    upload.set_input_files(alternate)
+    expect(page.locator("#edge")).to_have_value(str(other["edge"]["child_id"]))
+    expect(page.locator("#pair-play")).to_have_text("Play")
+    activate("reveal")
+    expect(outcomes).to_have_count(len(other["pairs"]))
+    expect(page.locator("#wins")).to_have_text(str(other["summary"]["wins"]))
+    assert float(page.locator("#mean").inner_text()) == round(other["summary"]["mean_delta"], 5)
+    upload.set_input_files(saved)
+    expect(seed).to_have_value(str(fresh[-1]["seed"]), timeout=30000)
+    expect(page.locator('[data-metric="output_length"]')).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#pair-play")).to_have_text("Play")
+    expect(tick).to_have_value("17")
+    page.wait_for_timeout(120)
+    assert tick.input_value() == "17"
+
+    def reject(bad, message):
+        upload.set_input_files({"name": "invalid.json", "mimeType": "application/json",
+                                "buffer": json.dumps(bad).encode()})
+        expect(page.locator("#notice")).to_contain_text("Could not open recording. " + message)
+        expect(seed).to_have_value(str(fresh[-1]["seed"]))
+        expect(tick).to_have_value("17")
+
+    other["summary"]["wins"] += 1
+    reject(other, "Inconsistent paired summary")
+    other["pairs"][0]["child"]["path"][1]["stats"]["info_per_energy"] += 1
+    reject(other, "Invalid path score")
+    other["pairs"][0]["child"]["path"][1]["stats"]["energy"] += 1
+    reject(other, "Invalid seed, tick or measurement")
+    other["edge"]["parent_id"] = -1
+    reject(other, "Invalid lineage edge")
+    exported["selection"]["tick"] = -1
+    reject(exported, "Invalid replay selection")
+
+    page.locator("#edge").select_option("4")
+    expect(page.locator("#no-data")).to_be_visible()
+    expect(page.locator("#player")).to_be_hidden()
+    expect(page.locator("#fresh")).to_be_hidden()
+    activate("recorded-edge")
+    expect(page.locator("#edge")).to_have_value("662")
+    activate("archive-view")
+    activate("compare")
+    expect(page.locator("#no-data")).to_be_visible()
+    activate("recorded-edge")
+    activate("archive-view")
+    return {"seed_options": len(fresh) + 1, "outcome_buttons": len(fresh), "vm_endpoints": endpoints,
+            "metrics_per_endpoint": 3, "experiment_bytes": experiment.stat().st_size,
+            "revision": data["recording"]["provenance"]["revision"]}
+
+
+def check_browser(playwright, engine, html, reference, secondary, output, experiment, alternate_pairs):
     mobile = engine == "webkit"
     browser_type = getattr(playwright, engine)
     executable = os.environ.get("OBSERVATORY_CHROMIUM") if not mobile else None
@@ -45,9 +206,19 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     def cursor():
         return int(page.locator("#timeline").input_value())
 
+    start = perf_counter()
     page.goto(html.resolve().as_uri())
+    page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))")
+    load_ms = round((perf_counter() - start) * 1000)
+    evidence = {}
+    if experiment:
+        evidence = check_replay(page, engine, activate, experiment, alternate_pairs, output)
+        page.locator("#open").set_input_files(reference)
+        expect(page.locator("#pages")).to_be_hidden()
+        expect(page.locator("#notice")).to_contain_text("Opened")
     expect(page.locator("#total")).to_have_text(f"{len(events):,}")
-    expect(page.locator("#notice")).to_be_hidden()
+    if not experiment:
+        expect(page.locator("#notice")).to_be_hidden()
     expect(page.locator("#play")).to_have_text("Play")
     assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
@@ -155,7 +326,8 @@ def check_browser(playwright, engine, html, reference, secondary, output):
     expect(page.locator("#total")).to_have_text(f"{len(events):,}")
     assert not errors, errors
     assert not remote_requests, remote_requests
-    result = {"engine": engine, "version": browser.version, "profile": "iPhone 13 emulation" if mobile else "desktop",
+    result = {"html_bytes": html.stat().st_size, "load_ms": load_ms, **evidence,
+              "engine": engine, "version": browser.version, "profile": "iPhone 13 emulation" if mobile else "desktop",
               "local_file": True, "network_blocked": True, "reduced_motion": True, "evaluations": len(events), "status": "passed"}
     context.close()
     browser.close()
@@ -169,10 +341,15 @@ def main():
     parser.add_argument("--recording", type=Path, required=True)
     parser.add_argument("--secondary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--experiment", type=Path)
+    parser.add_argument("--alternate-pairs", type=Path)
     args = parser.parse_args()
+    if bool(args.experiment) != bool(args.alternate_pairs):
+        parser.error("Supply both paired recordings or neither.")
     args.output.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
-        result = check_browser(playwright, args.browser, args.html, args.recording, args.secondary, args.output)
+        result = check_browser(playwright, args.browser, args.html, args.recording, args.secondary, args.output,
+                               args.experiment, args.alternate_pairs)
     report = json.dumps(result, indent=2) + "\n"
     (args.output / f"{args.browser}-report.json").write_text(report, encoding="utf-8")
     print(report, end="")

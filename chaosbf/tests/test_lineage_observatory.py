@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from chaosbf_v3 import ChaosBFv3
+from counterfactual import experiment
 from lineage_observatory import RunConfig, build_html, canonical_json, record_run, validate_recording
 
 
@@ -62,6 +63,15 @@ class LineageRecording(unittest.TestCase):
         recording["observations"][0]["vm"]["complexity_ema"] += 1
         with self.assertRaisesRegex(ValueError, "fitness"):
             validate_recording(recording)
+
+    def test_embed_verified_pair_and_refuse_tampered_sample(self):
+        pack = experiment(self.recording, 4, pair_count=3)
+        html = build_html(pack)
+        embedded = html.split('id="embedded" type="application/json">', 1)[1].split("</script>", 1)[0]
+        self.assertEqual(json.loads(embedded), canonical_json(pack))
+        pack["pairs"][1]["child"]["path"][1]["stats"]["energy"] += 1
+        with self.assertRaisesRegex(ValueError, "pairs"):
+            build_html(pack)
 
     def test_embedded_json_reloads_and_is_inert(self):
         recording = record_run(RunConfig(offspring=0, steps=5, founders=("x</script><hr>",)))

@@ -25,12 +25,17 @@ function parseRecording(value) {
   requireData(archive?.schema_version === 3 && archive.runner === "zoom_grid"
     && Array.isArray(list) && list.length > 0 && Array.isArray(saved) && saved.length === list.length
     && Array.isArray(archive.leaves) && Array.isArray(run?.founders) && run.founders.length > 0
-    && Number.isSafeInteger(run.seed) && Number.isSafeInteger(run.offspring)
+    && Number.isSafeInteger(run.seed) && run.seed >= 0 && Number.isSafeInteger(run.offspring)
+    && run.offspring >= 0 && Number.isSafeInteger(run.steps) && run.steps >= 0
+    && Number.isFinite(run.energy) && run.energy > 0 && Number.isFinite(run.temperature) && run.temperature > 0
+    && archive.config?.seed === run.seed && archive.config.steps_per_eval === run.steps
     && list.length === run.founders.length + run.offspring, "Recording has an invalid archive or event count.");
   let ticks = 0;
   list.forEach((event, id) => {
     const parent = event.parent_id;
     requireData(event.evaluation_id === id && typeof event.genome === "string"
+      && typeof event.emitter === "string" && event.vm_ticks <= run.steps
+      && event.initial_energy === run.energy && event.initial_temperature === run.temperature
       && Number.isFinite(event.fitness) && Number.isSafeInteger(event.vm_ticks) && event.vm_ticks >= 0
       && (id < run.founders.length
         ? parent === null && event.family === id && event.genome === run.founders[id]
@@ -45,6 +50,10 @@ function parseRecording(value) {
       && Number.isInteger(vm.copies_banked) && vm.copies_banked >= 0 && vm.copies_banked <= event.vm_ticks
       && Number.isInteger(vm.branch_trials) && Number.isInteger(vm.branch_hits) && vm.branch_hits >= 0
       && vm.branch_trials >= vm.branch_hits && vm.branch_trials <= event.vm_ticks, "Invalid final VM observation.");
+    requireData(Number.isFinite(vm.energy) && Number.isFinite(vm.energy_window_used)
+      && vm.energy_window_used >= 0 && Number.isSafeInteger(vm.energy_window_ticks) && vm.energy_window_ticks > 0
+      && event.fitness === vm.complexity_ema / Math.max(1, vm.energy_window_used / vm.energy_window_ticks),
+    "Invalid recorded score.");
     let previous = -1;
     for (const [address, byte] of vm.tape) {
       requireData(Number.isInteger(address) && address > previous && address < vm.tape_size
@@ -104,9 +113,11 @@ function familyColor(id) {
 }
 
 function install(raw) {
+  const next = readRecording(raw);
   pause();
-  recording = parseRecording(JSON.parse(raw));
-  recordingText = raw;
+  pausePair();
+  recording = next.source;
+  recordingText = next.raw;
   events = recording.archive.evaluations;
   observations = recording.observations;
   families = events.filter((event) => event.parent_id === null);
@@ -155,6 +166,7 @@ function install(raw) {
   }
   slider.max = events.length;
   resetPlot();
+  installReplay(next.replay);
   seek(events.length - 1);
 }
 
@@ -186,11 +198,12 @@ function appendDiff(target, text, other, tag) {
     }
     pending = "";
   };
-  for (let index = 0; index < text.length; index++) {
-    const differs = text[index] !== other[index];
+  const source = Array.from(text), reference = Array.from(other);
+  for (let index = 0; index < source.length; index++) {
+    const differs = source[index] !== reference[index];
     if (differs !== changed) flush();
     changed = differs;
-    pending += text[index];
+    pending += source[index];
   }
   flush();
   if (!text) target.textContent = "(empty)";
@@ -212,6 +225,7 @@ function selectEvent(id) {
   byId("event-ticks").textContent = number.format(event.vm_ticks);
   byId("copies").textContent = number.format(vm.copies_banked);
   byId("branches").textContent = vm.branch_trials ? `${vm.branch_hits} / ${vm.branch_trials}` : "Unavailable";
+  byId("compare").hidden = !replay || parent === null;
   byId("parent").disabled = parent === null;
   byId("parent-detail").textContent = parent === null ? "No archive parent" : `Selected parent #${parent}`;
 
@@ -258,7 +272,7 @@ function redraw() {
 
 function draw() {
   framePending = false;
-  if (!events) return;
+  if (!events || !plot.clientWidth) return;
   const width = plot.clientWidth, height = plot.clientHeight;
   const ratio = Math.min(2, window.devicePixelRatio || 1);
   if (plot.width !== Math.round(width * ratio) || plot.height !== Math.round(height * ratio)) {
@@ -510,32 +524,38 @@ byId("tape-pointer").onclick = () => {
   showTape();
 };
 
+let importId = 0;
 byId("open").onchange = async (event) => {
   const file = event.target.files[0];
   if (!file) return;
+  const id = ++importId;
+  event.target.value = "";
+  pause();
+  pausePair();
   try {
     requireData(file.size < 40 * 1024 * 1024, "Choose a recording smaller than 40 MiB.");
-    install(await file.text());
+    const raw = await file.text();
+    if (id !== importId) return;
+    install(raw);
     notice(`Opened ${file.name}`);
   } catch (error) {
-    notice(`Could not open recording. ${error.message}`);
-  } finally {
-    event.target.value = "";
+    if (id === importId) notice(`Could not open recording. ${error.message}`);
   }
 };
 byId("download").onclick = () => {
-  const blob = new Blob([recordingText], {type: "application/json"});
+  const blob = new Blob([exportRecording()], {type: "application/json"});
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `chaosbf-lineage-${recording.run.seed}.json`;
+  link.download = `chaosbf-${replay ? "replay" : "lineage"}-${recording.run.seed}.json`;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 };
-document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { pause(); pausePair(); } });
 new ResizeObserver(redraw).observe(plot);
+bindReplay();
 
 try {
   install(JSON.parse(byId("embedded").textContent));
