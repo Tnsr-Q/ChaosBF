@@ -96,7 +96,7 @@ function checkRewindBoundaries(module) {
   const wasm = new WebAssembly.Instance(module).exports;
   initialize(wasm, '+,');
   assert.equal(wasm.set_cost_policy(3), 1);
-  wasm.repro_init(1000, false);
+  wasm.repro_init(2, false);
   wasm.step_sim(1);
   wasm.repro_snapshot();
   assert.equal(wasm.repro_snapshot_count(), 1);
@@ -116,8 +116,8 @@ function checkRewindBoundaries(module) {
   assert.equal(wasm.repro_snapshot_count(), 0, 'reset must discard old snapshots');
   assert.equal(wasm.repro_rewind(1), 0, 'a previous run cannot restore policy 3');
   assert.deepEqual(ledger(wasm), [0, 0, 0, 0, 0, 0, 0]);
-  wasm.repro_snapshot();
-  assert.equal(wasm.repro_snapshot_count(), 1, 'snapshot configuration survives reset');
+  wasm.step_sim(1);
+  assert.equal(wasm.repro_snapshot_count(), 1, 'automatic interval survives reset');
 }
 
 export function checkEntropy(module) {

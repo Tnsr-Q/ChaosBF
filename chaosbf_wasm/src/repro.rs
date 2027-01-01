@@ -259,12 +259,33 @@ mod tests {
         state.step();
         let second = state.write_ledger;
         assert!(repro.rewind(&mut state, 1));
+        assert_eq!(state.ip, 1);
         state.step();
         assert_eq!(state.mem[0], 0);
         assert_eq!(state.write_ledger, second);
         repro.reset_run();
         assert!(repro.manifest.is_none());
         assert!(!repro.rewind(&mut state, 1));
+    }
+
+    #[test]
+    fn reset_discards_crash_data_and_keeps_capture_settings() {
+        let mut state = SimState::new(0, 2, 1, b"+,".to_vec());
+        let mut repro = ReproSpine::new(2, true);
+        repro.start_run(&state, "previous".into());
+        repro.write_crash_capsule(&state, "previous".into(), Some("first run".into()));
+        assert!(repro.export_crash_capsule().is_some());
+
+        repro.reset_run();
+        assert!(repro.export_crash_capsule().is_none());
+        state.step();
+        repro.maybe_snapshot(&state);
+        assert_eq!(repro.snapshot_count(), 0);
+        state.step();
+        repro.maybe_snapshot(&state);
+        assert_eq!(repro.snapshot_count(), 1);
+        repro.write_crash_capsule(&state, "next".into(), None);
+        assert_eq!(repro.crash_capsule.unwrap().run_id, "next");
     }
 
     #[test]
