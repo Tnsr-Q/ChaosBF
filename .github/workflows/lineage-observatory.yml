@@ -42,6 +42,26 @@ jobs:
           PY
           python3 "$replay" record --seed 7 --offspring 24 --steps 60 --output second.json
           python3 "$replay" build reference.json --output observatory.html
+      - name: Reproduce the selected mutation and check 64 paired reruns
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/observatory"
+          replay="$GITHUB_WORKSPACE/chaosbf/src/counterfactual.py"
+          python3 "$replay" run reference.json --output counterfactual.json > summary.json
+          python3 "$replay" verify counterfactual.json | diff -u summary.json -
+          python3 - <<'PY'
+          import json
+          import math
+          from pathlib import Path
+          result = json.loads(Path("summary.json").read_text())
+          edge, fresh = result["edge"], result["fresh"]
+          assert (edge["parent_id"], edge["child_id"]) == (539, 662)
+          assert edge["edits"] == [{"position": 14, "from": "+", "to": "?"}]
+          assert (fresh["wins"], fresh["ties"], fresh["losses"]) == (30, 3, 31)
+          assert fresh["median_delta"] == 0
+          assert math.isclose(fresh["mean_delta"], 0.01542811, abs_tol=1e-7)
+          assert [round(x, 3) for x in fresh["mean_delta_interval"]] == [-0.287, 0.316]
+          PY
       - name: Install browser engines
         run: python -m playwright install --with-deps chromium webkit
       - name: Exercise the offline replay in desktop Chromium
