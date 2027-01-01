@@ -52,3 +52,13 @@ tick, or select a new range with `--first-seed` and `--pairs`. A range containin
 the discovery seed is rejected. The regression tests include unchanged and
 multiple-edit edges, a falsified discovery genome, altered energy during a fresh
 trial, and an inconsistent win count.
+
+## Portable evidence
+
+Fresh seed IDs must fit the JavaScript safe integer range from 0 through
+2**53 - 1, including the final seed. The recording must contain provenance
+and its lineage source digest must match the installed lineage implementation.
+For older recordings, use the recorded source checkout. Python, NumPy and
+zlib versions may differ if replay agrees. A null Git revision is allowed
+for source exports. The digest covers the files listed in the lineage
+recorder. It does not authenticate a Git revision or the author.

@@ -27,8 +27,20 @@ def resolve_edge(recording, child_id):
     if child['parent_id'] is None:
         raise ValueError('a founder has no incoming edge')
     parent = records[child['parent_id']]
-    # Metadata can change between checkouts. Verify the experimental data itself.
+    # Environment versions and Git revision can differ across checkouts.
+    origin = recording.get('provenance')
+    if not isinstance(origin, dict) or 'revision' not in origin:
+        raise ValueError('missing recording provenance')
+    revision = origin['revision']
+    if revision is not None and (not isinstance(revision, str) or len(revision) not in (40, 64)
+                                 or any(c not in '0123456789abcdef' for c in revision)):
+        raise ValueError('invalid recording revision')
+    for key in ('python', 'numpy', 'zlib'):
+        if not isinstance(origin.get(key), str) or not origin[key].strip():
+            raise ValueError(f'invalid recording provenance field {key}')
     regenerated = record_run(RunConfig(**recording['run']))
+    if origin.get('source_sha256') != regenerated['provenance']['source_sha256']:
+        raise ValueError('recording source digest differs from installed lineage implementation')
     for key in ('archive', 'observations'):
         if canonical_json(regenerated[key]) != canonical_json(recording[key]):
             raise ValueError(f'discovery search could not reproduce {key}')
@@ -98,6 +110,9 @@ def experiment(recording, child_id=662, *, first_seed=10000, pair_count=64, stri
                                  ('stride', stride, 1)):
         if type(value) is not int or value < minimum:
             raise ValueError(f'{name} must be an integer >= {minimum}')
+    # The offline viewer reads numeric seed IDs through JavaScript JSON.parse.
+    if first_seed + pair_count - 1 > 2**53 - 1:
+        raise ValueError('fresh range exceeds the largest safe integer seed (2**53 - 1)')
     seeds = range(first_seed, first_seed + pair_count)
     if recording['run']['seed'] in seeds:
         raise ValueError('fresh pairs must exclude the discovery seed')

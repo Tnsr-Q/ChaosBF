@@ -73,3 +73,28 @@ class CounterfactualReplay(unittest.TestCase):
             change(altered)
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 verify(altered)
+
+    def test_safe_fresh_seed_range(self):
+        last = 2**53 - 1
+        result = experiment(self.source, 4, first_seed=last, pair_count=1)
+        verify(json.loads(json.dumps(result)))
+        self.assertEqual(result['pairs'][0]['seed'], last)
+        for first, count in ((last, 2), (last + 1, 1)):
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, 'safe integer'):
+                experiment(self.source, 4, first_seed=first, pair_count=count)
+        result['protocol']['first_seed'] = last + 1
+        with self.assertRaisesRegex(ValueError, 'safe integer'):
+            verify(result)
+
+    def test_recording_source_identity(self):
+        altered = deepcopy(self.source)
+        del altered['provenance']
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            experiment(altered, 4, pair_count=1)
+        altered = deepcopy(self.source)
+        altered['provenance']['source_sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'source digest'):
+            experiment(altered, 4, pair_count=1)
+        altered = deepcopy(self.source)
+        altered['provenance'].update(revision=None, numpy='different version')
+        verify(experiment(altered, 4, pair_count=1))
