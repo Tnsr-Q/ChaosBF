@@ -2,10 +2,12 @@
 """Interactive offline checks in desktop Chromium or WebKit with an iPhone profile."""
 
 import argparse
+from copy import deepcopy
 import json
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from playwright.sync_api import expect, sync_playwright
@@ -122,8 +124,16 @@ def check_replay(page, engine, activate, experiment, alternate, output):
                                          metric="output_length", revealed=True)
 
     activate("pair-play")
-    upload.set_input_files(alternate)
-    expect(page.locator("#edge")).to_have_value(str(other["edge"]["child_id"]))
+    # Exercise the old 40 MiB boundary with a legal JSON file. Reordering
+    # protocol keys alone must not invalidate the embedded archive contract.
+    reordered = deepcopy(other)
+    contract = reordered["protocol"]["contract"]
+    reordered["protocol"]["contract"] = dict(reversed(list(contract.items())))
+    with TemporaryDirectory() as folder:
+        padded = Path(folder) / "padded.json"
+        padded.write_bytes(json.dumps(reordered).encode().ljust(41 * 1024 * 1024))
+        upload.set_input_files(padded)
+        expect(page.locator("#edge")).to_have_value(str(other["edge"]["child_id"]), timeout=30000)
     expect(page.locator("#pair-play")).to_have_text("Play")
     activate("reveal")
     expect(outcomes).to_have_count(len(other["pairs"]))
@@ -143,6 +153,27 @@ def check_replay(page, engine, activate, experiment, alternate, output):
         expect(page.locator("#notice")).to_contain_text("Could not open recording. " + message)
         expect(seed).to_have_value(str(fresh[-1]["seed"]))
         expect(tick).to_have_value("17")
+
+    bad = deepcopy(other)
+    sample = bad["pairs"][0]["child"]["path"][1]
+    sample["output"] = "A" * 1000
+    sample["bytes_emitted"] = sample["stats"]["output_length"] = 1000
+    reject(bad, "Impossible output history")
+    bad = deepcopy(other)
+    bad["discovery"]["child"]["path"][1]["tape_changes"] = [[65536, 400]]
+    reject(bad, "Invalid tape changes")
+    for field in ("pointer", "tape"):
+        bad = deepcopy(other)
+        vm = bad["recording"]["observations"][bad["edge"]["child_id"]]["vm"]
+        if field == "pointer":
+            vm["pointer"] = (vm["pointer"] + 1) % vm["tape_size"]
+        else:
+            vm["tape"] = [] if vm["tape"] else [[0, 1]]
+        reject(bad, "Discovery differs from the archive")
+    bad = deepcopy(other)
+    for contract in (bad["protocol"]["contract"], bad["recording"]["archive"]["contract"]):
+        contract["vm_options"]["use_pid"] = False
+    reject(bad, "Unsupported paired replay protocol")
 
     other["summary"]["wins"] += 1
     reject(other, "Inconsistent paired summary")

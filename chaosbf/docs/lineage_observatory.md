@@ -40,7 +40,10 @@ with `--child ID` on the counterfactual run and open the resulting JSON.
 **Export replay** saves a `chaosbf_observatory` v1 JSON file. It contains
 the original experiment text and the selected child, seed, tick, measurement
 and reveal state. **Open recording** accepts that file, the original
-`chaosbf_counterfactual` experiment or a lineage recording (under 40 MiB).
+`chaosbf_counterfactual` experiment or a lineage recording (up to 64 MiB).
+The limit applies to the entire file, including the selection wrapper. If the
+export is larger, the viewer shows a warning and skips the download. Rebuild
+with fewer pairs or a larger stride to produce a smaller recording.
 Imports stop playback. The browser validates ancestry, path identifiers,
 tick order, measurements, endpoints, statistics and selection before replacing
 the view. It does not execute the VM or authenticate provenance. Use

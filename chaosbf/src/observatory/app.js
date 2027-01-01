@@ -524,6 +524,8 @@ byId("tape-pointer").onclick = () => {
   showTape();
 };
 
+// The reference experiment at stride 1 takes about 53 MiB with the selection wrapper.
+const recordingLimit = 64 * 1024 * 1024;
 let importId = 0;
 byId("open").onchange = async (event) => {
   const file = event.target.files[0];
@@ -533,7 +535,7 @@ byId("open").onchange = async (event) => {
   pause();
   pausePair();
   try {
-    requireData(file.size < 40 * 1024 * 1024, "Choose a recording smaller than 40 MiB.");
+    requireData(file.size <= recordingLimit, "Choose a recording of at most 64 MiB.");
     const raw = await file.text();
     if (id !== importId) return;
     install(raw);
@@ -544,6 +546,10 @@ byId("open").onchange = async (event) => {
 };
 byId("download").onclick = () => {
   const blob = new Blob([exportRecording()], {type: "application/json"});
+  if (blob.size > recordingLimit) {
+    notice("Export exceeds the 64 MiB reload limit. Rebuild with fewer pairs or a larger stride.");
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

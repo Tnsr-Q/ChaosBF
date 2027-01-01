@@ -63,7 +63,7 @@ function checkSummary({pairs, summary, protocol}) {
   return stats;
 }
 
-function checkMember(member, seed, event, protocol, runId) {
+function checkMember(member, seed, event, protocol, runId, vm) {
   const {path, ticks, halt_reason: reason} = member;
   requireData(Array.isArray(path) && Number.isSafeInteger(ticks) && ticks >= 0 && ticks <= protocol.steps
     && path.length === Math.ceil(ticks / protocol.stride) + 1, "Invalid path length.");
@@ -71,6 +71,10 @@ function checkMember(member, seed, event, protocol, runId) {
   requireData(first.genome === event.genome && first.family === event.family && first.step_cap === protocol.steps
     && first.stats.energy === protocol.energy && first.stats.temperature === protocol.temperature
     && first.stats.info_per_energy === 0 && first.output === "", "Invalid initial VM state.");
+  const size = first.initial_tape?.length;
+  requireData(size === vm.tape_size && first.initial_tape.fill === 0 && first.pointer === 0
+    && first.bytes_emitted === 0 && first.tape_changes === undefined, "Invalid initial tape or output.");
+  const tape = new Map();
   for (const [i, row] of path.entries()) {
     const s = row.stats;
     requireData(row.version === 1 && row.run === runId && row.evaluation_id === event.evaluation_id
@@ -85,6 +89,29 @@ function checkMember(member, seed, event, protocol, runId) {
       && typeof row.output === "string" && s.output_length === row.output.length
       && Number.isSafeInteger(row.bytes_emitted) && row.bytes_emitted >= s.output_length,
     "Invalid seed, tick or measurement in VM path.");
+    requireData(Number.isSafeInteger(row.pointer) && row.pointer >= 0 && row.pointer < size
+      && !/[^\x00-\xff]/.test(row.output), "Invalid tape pointer or output byte.");
+    if (i) {
+      const prior = path[i - 1], elapsed = row.tick - prior.tick;
+      const emitted = row.bytes_emitted - prior.bytes_emitted;
+      // Only '.' emits a byte and '%' clears the entire buffer.
+      const appended = row.output.length === prior.output.length + emitted && row.output.startsWith(prior.output);
+      const cleared = emitted < elapsed && row.output.length <= emitted;
+      requireData(emitted >= 0 && emitted <= elapsed && (appended || cleared), "Impossible output history.");
+      const changes = row.tape_changes;
+      requireData(Array.isArray(changes) && changes.length <= elapsed - emitted, "Invalid tape changes.");
+      let previous = -1;
+      for (const entry of changes) {
+        requireData(Array.isArray(entry) && entry.length === 2, "Invalid tape changes.");
+        const [address, value] = entry;
+        requireData(Number.isSafeInteger(address) && address > previous && address < size
+          && Number.isInteger(value) && value >= 0 && value <= 255
+          && (tape.get(address) ?? 0) !== value, "Invalid tape changes.");
+        previous = address;
+        if (value) tape.set(address, value);
+        else tape.delete(address);
+      }
+    }
     // The v1 denominator uses the energy at the previous 100-tick boundary.
     // A custom recording stride may skip that boundary entirely.
     const start = row.tick ? Math.floor((row.tick - 1) / 100) * 100 : 0;
@@ -96,6 +123,7 @@ function checkMember(member, seed, event, protocol, runId) {
   const expected = last.stats.energy <= 0 ? "energy_exhausted" : last.genome === "" ? "empty_genome" : "step_cap";
   requireData(member.fitness === last.stats.info_per_energy && reason === expected
     && (reason !== "step_cap" || ticks === protocol.steps), "Inconsistent VM endpoint.");
+  return tape;
 }
 
 function editsBetween(before, after) {
@@ -105,6 +133,16 @@ function editsBetween(before, after) {
     if (a[i] !== b[i]) edits.push({position: i + 1, from: a[i], to: b[i]});
   }
   return edits;
+}
+
+// Both contracts have a fixed set of scalar fields and one flat options object.
+// JSON object key order is immaterial.
+function supportedContract(c, run) {
+  return c?.fitness_version === 1 && c.feature_version === 1 && c.model === null
+    && c.cost_policy === run.cost_policy && c.vm_options?.use_metropolis === run.use_metropolis
+    && c.vm_options.use_pid === true && c.vm_options.use_variance_shaping === true
+    && c.vm_options.grammar_aware === true && Object.keys(c).length === 5
+    && Object.keys(c.vm_options).length === 4;
 }
 
 function checkExperiment(pack) {
@@ -120,10 +158,9 @@ function checkExperiment(pack) {
     && protocol.draws === 20000 && protocol.bootstrap_seed === 1781 && protocol.confidence === 0.95
     && protocol.interval_method === "paired_percentile_mean" && protocol.delta === "child_minus_parent"
     && protocol.steps === run.steps && protocol.energy === run.energy && protocol.temperature === run.temperature
-    && contract.fitness_version === 1 && contract.cost_policy === run.cost_policy
     && [1, 2, 3].includes(run.cost_policy) && typeof run.use_metropolis === "boolean"
-    && contract.vm_options.use_metropolis === run.use_metropolis
-    && JSON.stringify(protocol.contract) === JSON.stringify(contract), "Unsupported paired replay protocol.");
+    && supportedContract(contract, run) && supportedContract(protocol.contract, run),
+  "Unsupported paired replay protocol.");
   const parent = archive.evaluations[edge.parent_id], child = archive.evaluations[edge.child_id];
   requireData(parent && child && child.evaluation_id === edge.child_id && child.parent_id === edge.parent_id
     && parent.genome === edge.parent_genome && child.genome === edge.child_genome
@@ -138,16 +175,23 @@ function checkExperiment(pack) {
   for (const [index, pair] of [discovery, ...pairs].entries()) {
     requireData(Number.isSafeInteger(pair.seed) && (index === 0 ? pair.seed === run.seed
       : pair.seed === protocol.first_seed + (index - 1) && pair.seed !== run.seed), "Invalid paired seed.");
-    checkMember(pair.parent, pair.seed, parent, protocol, runId);
-    checkMember(pair.child, pair.seed, child, protocol, runId);
+    for (const event of [parent, child]) {
+      const member = event === parent ? pair.parent : pair.child;
+      const vm = source.observations[event.evaluation_id].vm;
+      const tape = checkMember(member, pair.seed, event, protocol, runId, vm);
+      if (index === 0) {
+        const last = member.path.at(-1), s = last.stats;
+        requireData(event.fitness === member.fitness && event.vm_ticks === member.ticks
+          && vm.energy === s.energy && vm.code === last.genome && vm.pointer === last.pointer
+          && vm.temperature === s.temperature && vm.entropy === s.entropy && vm.complexity_ema === s.dK_dt_ema
+          && vm.branch_hits === s.branch_hits && vm.branch_trials === s.branch_trials
+          && vm.copies_banked === s.replications && vm.tape.length === tape.size
+          && vm.tape.every(([address, value]) => tape.get(address) === value),
+        "Discovery differs from the archive.");
+      }
+    }
     requireData(pair.delta === pair.child.fitness - pair.parent.fitness
       && pair.vm_ticks === pair.parent.ticks + pair.child.ticks, "Inconsistent pair result.");
-  }
-  for (const role of ["parent", "child"]) {
-    const id = edge[role + "_id"], event = archive.evaluations[id], vm = source.observations[id].vm;
-    const member = discovery[role], last = member.path.at(-1);
-    requireData(event.fitness === member.fitness && event.vm_ticks === member.ticks
-      && vm.energy === last.stats.energy && vm.code === last.genome, "Discovery differs from the archive.");
   }
   return checkSummary(pack);
 }
