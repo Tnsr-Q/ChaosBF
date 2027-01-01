@@ -185,3 +185,30 @@ class SidecarTests(unittest.TestCase):
         self.trace.write_bytes(original[:-10])
         with self.assertRaises(ValueError):
             next(read_trajectory(self.trace, grid.archive_data()))
+
+    def test_implementation_digest_mismatch_is_explicit(self):
+        with record_trajectories(self.trace, run_id='digest') as recorder:
+            grid = ZoomGridMAPElites(seed=0, recorder=recorder, steps_per_eval=2)
+            grid.add_to_grid("+,")
+        archive = grid.archive_data()
+        expected = list(read_trajectory(self.trace, archive))
+        # Simulate a valid earlier recording under a different installation.
+        with patch("trajectory._source_digest", return_value="0" * 64):
+            with self.assertRaisesRegex(ValueError, "implementation digest"):
+                next(read_trajectory(self.trace, archive))
+            with self.assertWarnsRegex(RuntimeWarning, "implementation digest"):
+                self.assertEqual(expected, list(read_trajectory(
+                    self.trace, archive, allow_source_mismatch=True)))
+
+    def test_collection_rejects_invalid_caps_before_publication(self):
+        self.trace.write_bytes(b"previous")
+        model = AURORADescriptors(seed=0)
+        for cap in (-1, True, 1.5):
+            with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, "steps"):
+                with record_trajectories(self.trace) as recorder:
+                    model.collect_training_data(["+."], steps=cap, verbose=False, recorder=recorder)
+            self.assertEqual(self.trace.read_bytes(), b"previous")
+        with record_trajectories(self.trace) as recorder:
+            model.collect_training_data(["+."], steps=0, verbose=False, recorder=recorder)
+        rows = list(read_trajectory(self.trace))
+        self.assertEqual([(row["tick"], row["halt_reason"]) for row in rows], [(0, "step_cap")])

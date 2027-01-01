@@ -85,7 +85,11 @@ have dedicated stable stream IDs in `rng_streams.Stream`.
   VM again from its recorded initial conditions and compares every serialized
   observation. It checks terminal ticks, fitness and manual descriptors against
   the archive. Frozen latent coordinates are bound by the archive and model digests.
-  Replay uses the installed VM code. Keep the tested revision to reproduce old runs.
+  Strict replay compares the implementation digest against the installed source files.
+  Keep the tested revision to reproduce old runs. For a behavioral comparison across
+  revisions, explicitly pass `--allow-source-mismatch` or `allow_source_mismatch=True`.
+  This warns on a different implementation and still requires matching data and replay.
+  Digest equality alone does not authenticate the author.
 * Recording holds one VM, its previous tape snapshot and the current observation.
   The reader scans a seekable file for validation, replay and consumption, one
   observation at a time. Grid validation needs the existing archive. Standalone

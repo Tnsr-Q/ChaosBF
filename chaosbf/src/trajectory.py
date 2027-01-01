@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from weakref import ref
+import warnings
 from zlib import error as ZlibError
 
 import numpy as np
@@ -322,12 +323,19 @@ def _verify(stream, manifest, archive):
     return check.count
 
 
-def read_trajectory(path, archive=None):
+def read_trajectory(path, archive=None, *, allow_source_mismatch=False):
     """Yield raw observations only after checking the whole file and replaying every evaluation."""
     opener = gzip.open if Path(path).suffix == '.gz' else open
     try:
         with opener(path, 'rb') as stream:
             manifest = _manifest(stream)
+            installed = _source_digest()
+            if manifest['source_sha256'] != installed:
+                message = (f"implementation digest differs from recording "
+                           f"({installed} vs {manifest['source_sha256']})")
+                if not allow_source_mismatch:
+                    raise ValueError(message)
+                warnings.warn(message + "; checking behavior only", RuntimeWarning, stacklevel=2)
             count = _verify(stream, manifest, archive)
             stream.seek(0)
             for _ in range(count):
@@ -342,6 +350,8 @@ def main():
     parser = argparse.ArgumentParser(description='Verify a complete trajectory against deterministic VM replay')
     parser.add_argument('trajectory', type=Path)
     parser.add_argument('--archive', type=Path, help='Grid archive or Lineage Observatory recording')
+    parser.add_argument('--allow-source-mismatch', action='store_true',
+                        help='Allow a different implementation digest, with a warning. Still replay all rows.')
     args = parser.parse_args()
     try:
         archive = None
@@ -350,7 +360,8 @@ def main():
             if archive.get('kind') == 'chaosbf_lineage':
                 archive = archive['archive']
         observations = evaluations = ticks = 0
-        for row in read_trajectory(args.trajectory, archive):
+        for row in read_trajectory(args.trajectory, archive,
+                                   allow_source_mismatch=args.allow_source_mismatch):
             observations += 1
             if row['halt_reason'] is not None:
                 evaluations += 1

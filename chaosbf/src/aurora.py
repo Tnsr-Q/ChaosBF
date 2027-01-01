@@ -291,6 +291,9 @@ class AURORADescriptors:
         if verbose:
             print(f"Collecting training data from {len(genomes)} genomes...")
         
+        if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or steps < 0:
+            raise ValueError("steps must be a nonnegative integer")
+        steps = int(steps)
         if not genomes:
             raise ValueError("At least one training genome is required.")
         X = []
@@ -593,6 +596,9 @@ def main():
     add_trajectory_arguments(parser)
     args = parser.parse_args()
     
+    if args.steps < 0:
+        parser.error("--steps must be nonnegative")
+
     # Get genomes
     if args.genome_file:
         with open(args.genome_file, 'r') as f:
