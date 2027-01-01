@@ -29,8 +29,9 @@ jobs:
           cd "$RUNNER_TEMP/observatory"
           replay="$GITHUB_WORKSPACE/chaosbf/src/lineage_observatory.py"
           python3 "$replay" record --output reference.json | tee record.log
-          python3 "$replay" record --output repeated.json
+          python3 "$replay" record --output repeated.json --trajectory reference.jsonl.gz
           cmp reference.json repeated.json
+          python3 "$GITHUB_WORKSPACE/chaosbf/src/trajectory.py" reference.jsonl.gz --archive reference.json | tee trajectory.log
           rm repeated.json
           python3 - <<'PY'
           import json

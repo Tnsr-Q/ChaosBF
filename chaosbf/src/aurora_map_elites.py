@@ -14,11 +14,13 @@ from grid_contracts import (
     evaluate_genome, evaluation_contract,
 )
 from rng_streams import Stream
+from trajectory import add_trajectory_arguments, record_trajectories
 
 
 class AURORAMAPElites:
     def __init__(self, aurora_model_path=None, bins_per_dim=16, steps_per_eval=2000,
-                 seed=None, use_whitening=True, use_adaptive_emitters=True, cost_policy=COST_POLICY):
+                 seed=None, use_whitening=True, use_adaptive_emitters=True, cost_policy=COST_POLICY,
+                 *, recorder=None):
         if bins_per_dim < 1 or steps_per_eval < 1:
             raise ValueError("Grid bins and evaluation steps must be positive.")
         if type(cost_policy) is not int or cost_policy not in _COST_POLICIES:
@@ -45,9 +47,16 @@ class AURORAMAPElites:
         self.window_improvements = 0
         self.mutation_radius = 0.1
 
-    def _evaluate(self, genome, E, T):
+        self.recorder = recorder
+        if recorder is not None:
+            recorder.bind_grid(self)
+
+    def _evaluate(self, genome, E, T, evaluation_id=None, family=None):
+        tracing = {}
+        if self.recorder is not None and evaluation_id is not None:
+            tracing = self.recorder.options(evaluation_id, family, self.steps_per_eval)
         return evaluate_genome(genome, E, T, self.seed, self.steps_per_eval, self._model,
-                               cost_policy=self.cost_policy)
+                               cost_policy=self.cost_policy, **tracing)
 
     def evaluate(self, genome, E=200.0, T=0.5):
         """Measure a genome without inserting it into the grid."""
@@ -81,12 +90,14 @@ class AURORAMAPElites:
 
     def add_to_grid(self, genome, E=200.0, T=0.5):
         """Insert a founder after fitting calibration when whitening is enabled."""
-        return self._insert(genome, E, T, self._evaluate(genome, E, T))
+        return self._insert(genome, E, T, self._evaluate(genome, E, T, self.evaluations))
 
     def run(self, initial_genomes, iterations=1000, E=200.0, T=0.5, verbose=True):
         if iterations < 0 or (iterations and not initial_genomes and not self.grid):
             raise ValueError("Use nonnegative iterations and supply a founder or existing champion.")
-        founders = [(genome, self._evaluate(genome, E, T)) for genome in initial_genomes]
+        # Whitening needs all founder measurements before the first insertion.
+        founders = [(genome, self._evaluate(genome, E, T, eid))
+                    for eid, genome in enumerate(initial_genomes, start=self.evaluations)]
         if self.whitener and not self.whitener.n_samples:
             self.whitener.fit([measurement[1] for _, measurement in founders])
         for genome, measurement in founders:
@@ -95,7 +106,8 @@ class AURORAMAPElites:
             champions = list(self.grid.values())
             parent = champions[self.rng.integers(len(champions))]
             genome = self._mutate(parent.genome, self.mutation_radius)
-            self.window_improvements += self._insert(genome, E, T, self._evaluate(genome, E, T), parent)
+            measurement = self._evaluate(genome, E, T, self.evaluations, parent.family)
+            self.window_improvements += self._insert(genome, E, T, measurement, parent)
             self.offspring_evaluations += 1
             if self.offspring_evaluations % 100 == 0:
                 if self.use_adaptive_emitters:
@@ -118,11 +130,11 @@ class AURORAMAPElites:
     def get_best_elite(self):
         return min(self.grid.values(), key=champion_order, default=None)
 
-    def export_grid(self, filepath):
+    def archive_data(self):
         capacity = self.bins_per_dim ** len(self.axes)
         records = sorted((record for group in self.history.values() for record in group),
                          key=lambda record: record.evaluation_id)
-        write_archive(filepath, {
+        return {
             'schema_version': ARCHIVE_VERSION,
             'runner': 'fixed_grid',
             'contract': evaluation_contract(self._model, cost_policy=self.cost_policy),
@@ -145,7 +157,10 @@ class AURORAMAPElites:
                 for cell in sorted(self.grid)
             ],
             'evaluations': [record.to_dict() for record in records],
-        })
+        }
+
+    def export_grid(self, filepath):
+        write_archive(filepath, self.archive_data())
 
 
 def main():
@@ -157,12 +172,16 @@ def main():
     parser.add_argument('--steps', type=int, default=2000)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--output', default='aurora_map_elites', help='Output prefix')
+    add_trajectory_arguments(parser)
     args = parser.parse_args()
     try:
-        search = AURORAMAPElites(args.aurora_model, args.bins, args.steps, args.seed, cost_policy=args.cost_policy)
-        search.run(['++[>+<-].:{;}{?}^*=@=.#%', ':+[>+<-];.#', '{?}{?}{?}^=v=.#', '*=@=:{;}#%'],
-                   iterations=args.iterations)
-        search.export_grid(f'{args.output}_grid.json')
+        with record_trajectories(args.trajectory, stride=args.trajectory_stride,
+                                 output=f'{args.output}_grid.json') as recorder:
+            search = AURORAMAPElites(args.aurora_model, args.bins, args.steps, args.seed,
+                                     cost_policy=args.cost_policy, recorder=recorder)
+            search.run(['++[>+<-].:{;}{?}^*=@=.#%', ':+[>+<-];.#', '{?}{?}{?}^=v=.#', '*=@=:{;}#%'],
+                       iterations=args.iterations)
+            search.export_grid(f'{args.output}_grid.json')
     except (OSError, ValueError, TypeError, KeyError, BadZipFile) as exc:
         parser.error(str(exc))
     best = search.get_best_elite()

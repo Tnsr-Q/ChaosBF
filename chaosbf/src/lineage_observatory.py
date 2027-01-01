@@ -17,6 +17,7 @@ import numpy as np
 from grid_archive import validate_archive
 from zoom_grid_map_elites import ZoomGridMAPElites
 from chaosbf_v3 import COST_POLICY
+from trajectory import add_trajectory_arguments, record_trajectories
 
 SOURCE = Path(__file__).resolve().parent
 TEMPLATE = SOURCE / "observatory"
@@ -67,7 +68,7 @@ def provenance():
             "zlib": zlib.ZLIB_RUNTIME_VERSION}
 
 
-def record_run(config):
+def record_run(config, *, recorder=None):
     if (not config.founders or any(not genome for genome in config.founders)
             or not isfinite(config.energy) or config.energy <= 0
             or not isfinite(config.temperature) or config.temperature <= 0
@@ -111,7 +112,7 @@ def record_run(config):
         occupancy_threshold=config.occupancy_threshold, improvement_delta=config.improvement_delta,
         seed=config.seed, use_metropolis=config.use_metropolis, observe_vm=capture_vm,
         cost_policy=config.cost_policy,
-        observe_admission=capture_admission,
+        observe_admission=capture_admission, recorder=recorder,
     )
     search.run(list(config.founders), iterations=config.offspring, E=config.energy,
                T=config.temperature, verbose=False)
@@ -245,6 +246,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     record = commands.add_parser("record", help="Run the reference search or override its configuration")
+    add_trajectory_arguments(record)
     record.add_argument("--output", type=Path, required=True)
     for name in ("seed", "offspring", "energy", "temperature", "steps", "bins", "depth",
                  "occupancy_threshold", "improvement_delta", "cost_policy"):
@@ -266,8 +268,10 @@ def main():
                        if name not in ("founders", "use_metropolis")}
             config = RunConfig(**options, founders=tuple(args.founders or defaults.founders),
                                use_metropolis=args.metropolis)
-            recording = record_run(config)
-            write_text(args.output, canonical_json(recording))
+            with record_trajectories(args.trajectory, stride=args.trajectory_stride,
+                                     output=args.output) as recorder:
+                recording = record_run(config, recorder=recorder)
+                write_text(args.output, canonical_json(recording))
             stats = recording["archive"]["stats"]
             print(f"Recorded {stats['evaluations']} evaluations and {stats['vm_ticks']} VM ticks.")
         else:

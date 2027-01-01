@@ -34,23 +34,28 @@ def champion_order(record: Elite) -> tuple[float, int]:
     return (-record.fitness, record.evaluation_id)
 
 
-def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
-                    use_metropolis=False, use_controller=True, observe_vm=None, observe_mutation=None,
-                    cost_policy=COST_POLICY):
-    vm = ChaosBFv3(
-        genome, E=energy, T=temperature, seed=seed, use_pid=use_controller,
-        use_variance_shaping=use_controller, grammar_aware=True, verbose=False,
-        cost_policy=cost_policy, use_metropolis=use_metropolis, observe_mutation=observe_mutation,
-    )
-    vm.run(steps=steps)
-    stats = vm.get_stats()
+def manual_descriptors(stats):
     fitness = stats['info_per_energy']
-    axes = [
+    return [
         (stats['branch_rate'] - stats['branch_target']) / 0.3 if stats['branch_count'] else -2.5,
         fitness * 2 - 1,
         stats['entropy_slope'] * 2,
         stats['volatility'] * 10,
     ]
+
+
+def evaluate_genome(genome, energy, temperature, seed, steps, model, *,
+                    use_metropolis=False, use_controller=True, observe_vm=None, observe_mutation=None,
+                    cost_policy=COST_POLICY, observe_tick=None, trajectory_stride=10):
+    vm = ChaosBFv3(
+        genome, E=energy, T=temperature, seed=seed, use_pid=use_controller,
+        use_variance_shaping=use_controller, grammar_aware=True, verbose=False,
+        cost_policy=cost_policy, use_metropolis=use_metropolis, observe_mutation=observe_mutation,
+    )
+    vm.run(steps=steps, observe_tick=observe_tick, stride=trajectory_stride)
+    stats = vm.get_stats()
+    fitness = stats['info_per_energy']
+    axes = manual_descriptors(stats)
     if model is not None:
         axes.extend(model.compute_descriptors(vm))
     if observe_vm is not None:
