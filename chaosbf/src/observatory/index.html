@@ -10,17 +10,120 @@
 <body>
   <main>
     <header class="masthead">
-      <div>
-        <p class="wordmark"><span aria-hidden="true">✳</span> CHAOSBF / ARCHIVE</p>
-        <h1>Lineage Observatory</h1>
-        <p class="subtitle">Replay a recorded population, one evaluation at a time.</p>
+      <div class="brand">
+        <svg width="33" height="33" viewBox="-18 -18 36 36" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <ellipse rx="16" ry="7" transform="rotate(-40)"/><ellipse rx="16" ry="7" transform="rotate(40)"/><circle r="2" fill="currentColor"/>
+        </svg>
+        ChaosBF <span>Recorded · Offline</span>
       </div>
       <div class="file-actions">
-        <label class="button file-button">Open recording<input id="open" type="file" accept=".json,application/json"></label>
-        <button id="download">Download JSON <span aria-hidden="true">↓</span></button>
+        <label class="button file-button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V5h7l2 3h9v3M3 19l3-8h16l-3 8Z"/></svg>
+          Open recording<input id="open" type="file" accept=".json,application/json">
+        </label>
+        <button id="download"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span id="download-label">Download JSON</span></button>
       </div>
     </header>
+    <p id="notice" role="status" hidden></p>
+    <div class="heading">
+      <h1 id="title">Lineage Observatory</h1>
+      <div class="group" id="pages" role="group" aria-label="Observatory view" hidden>
+        <button id="replay-view">Paired replay</button>
+        <button id="archive-view">Full lineage</button>
+      </div>
+    </div>
 
+    <section id="comparison" hidden aria-label="Counterfactual experiment">
+      <div class="comparison-grid">
+        <div class="left-column">
+          <section class="card inputs" aria-label="Initial source and discovery scores">
+            <div class="split">
+              <label class="inline-label">Lineage edge <select id="edge"></select></label>
+              <span id="edits"></span>
+            </div>
+            <div class="genomes">
+              <div class="parent">
+                <div class="split"><h3 id="parent-name"></h3><span>Discovery <strong id="parent-score"></strong></span></div>
+                <code id="parent-code" class="source"></code>
+              </div>
+              <div class="child">
+                <div class="split"><h3 id="child-name"></h3><span>Discovery <strong id="child-score"></strong></span></div>
+                <code id="child-code" class="source"></code>
+              </div>
+            </div>
+          </section>
+
+          <section class="card" id="no-data" hidden>
+            <h2>No paired replay for this edge</h2>
+            <p>VM traces and fresh seeds are unavailable for this edge. Choose a recorded edge to compare the VM paths across seeds.</p>
+            <button class="primary" id="recorded-edge"></button>
+          </section>
+
+          <section class="card" id="player" aria-label="Paired VM paths">
+            <div class="split chart-tools">
+              <label class="inline-label">Seed <select id="pair-seed"></select></label>
+              <div class="group" role="group" aria-label="Trace measurement">
+                <button data-metric="info_per_energy">Score</button>
+                <button data-metric="energy">Energy</button>
+                <button data-metric="output_length">Output length</button>
+              </div>
+            </div>
+            <div class="readings">
+              <div class="parent"><span>Parent</span> <strong id="parent-value"></strong> <small id="parent-time"></small></div>
+              <div class="child"><span>Child</span> <strong id="child-value"></strong> <small id="child-time"></small></div>
+            </div>
+            <canvas id="trace" role="img" aria-label="Paired measurements by VM tick"></canvas>
+            <div class="controls">
+              <button class="primary" id="pair-play">Play</button>
+              <input type="range" id="tick" min="0" aria-label="VM tick">
+              <output id="tick-label" for="tick"></output>
+            </div>
+            <p class="muted" id="sample-note"></p>
+          </section>
+        </div>
+
+        <aside id="fresh">
+          <section class="card challenge">
+            <div class="split"><h2>Fresh seeds</h2><span class="count" id="sample-count"></span></div>
+            <div id="prediction">
+              <svg viewBox="0 0 340 118" id="branch-art" aria-hidden="true"></svg>
+              <h3 id="question"></h3>
+              <p id="prompt"></p>
+              <div id="choices">
+                <button data-choice="wins"><span>↗︎</span>More wins</button>
+                <button data-choice="equal"><span>=</span>Even split</button>
+                <button data-choice="losses"><span>↘︎</span>More losses</button>
+              </div>
+              <button id="reveal" class="primary">Reveal outcomes <span aria-hidden="true">→</span></button>
+            </div>
+            <div id="evidence" hidden>
+              <p id="verdict" role="status" tabindex="-1"></p>
+              <div id="tally">
+                <span class="win">↗︎ <b id="wins"></b> wins</span>
+                <span class="tie">= <b id="ties"></b> ties</span>
+                <span class="loss">↘︎ <b id="losses"></b> losses</span>
+              </div>
+              <p class="muted" id="grid-help"></p>
+              <div id="outcomes" role="group" aria-labelledby="grid-help"></div>
+              <p id="outcome-detail" aria-live="polite"></p>
+              <dl class="statistics">
+                <div><dt>Mean Δ</dt><dd id="mean"></dd></div>
+                <div><dt>Median Δ</dt><dd id="median"></dd></div>
+                <div><dt>95% paired interval for mean Δ</dt><dd id="interval"></dd></div>
+              </dl>
+              <p id="interpretation" class="muted"></p>
+            </div>
+          </section>
+          <section class="card boundary">
+            <h3>How to read the score</h3>
+            <p>Fitness v1 tracks the change in output complexity relative to energy use. At 20 bytes the measure switches from entropy × length to zlib savings. Crossing that boundary can flip the ranking.</p>
+          </section>
+        </aside>
+      </div>
+      <p id="protocol" class="muted"></p>
+    </section>
+
+    <section id="archive" aria-label="Full lineage">
     <div class="summary" aria-label="Recording summary">
       <div><span>Evaluations</span><strong id="total">—</strong></div>
       <div><span>Founders</span><strong id="families">—</strong></div>
@@ -28,8 +131,6 @@
       <div><span>Final champions</span><strong id="champions">—</strong></div>
       <div><span>Run seed</span><strong id="seed">—</strong></div>
     </div>
-    <p id="notice" role="status" hidden></p>
-
     <div class="workspace">
       <section class="plot-panel" aria-labelledby="plot-title">
         <header class="panel-head">
@@ -84,6 +185,7 @@
             <div><dt>Branch hits / trials</dt><dd id="branches">—</dd></div>
           </dl>
           <div class="ancestry">
+            <button id="compare" hidden>Compare edge</button>
             <button id="parent" disabled>Go to parent</button>
             <span id="parent-detail"></span>
           </div>
@@ -119,6 +221,7 @@
       </div>
       <p id="provenance" class="muted"></p>
     </details>
+    </section>
   </main>
   <script id="embedded" type="application/json">/* RECORDING */</script>
   <script>/* SCRIPT */</script>

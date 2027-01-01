@@ -131,9 +131,12 @@ Paths in this section are relative to [chaosbf/](chaosbf/).
 
 ## Lineage Observatory
 
-Record a zoom-grid population and inspect its ancestry, fitness and final tape
-bytes in a standalone offline HTML replay. The [Observatory guide](chaosbf/docs/lineage_observatory.md)
-provides the reference commands, recording schema and browser checks.
+Did the winning edit hold up on other seeds? Open the **Counterfactual
+Observatory** in the Lineage Observatory workflow artifact (`observatory.html`).
+Compare parent 539 and child 662, replay their VM paths on 64 fresh seeds,
+or explore the full population, ancestry and final tape bytes. The
+[Observatory guide](chaosbf/docs/lineage_observatory.md) explains how to
+build and test the standalone offline demo.
 
 ## MAP-Elites archives
 
