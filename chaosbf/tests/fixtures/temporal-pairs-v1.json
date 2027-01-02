@@ -1,0 +1,191 @@
+{
+  "counts": {
+    "held_out_rows": 3,
+    "negative_samples": 8,
+    "positives": 4,
+    "rows": 15,
+    "skipped_no_negative": 0,
+    "train_rows": 12,
+    "usable_pairs": 4
+  },
+  "evaluations": [
+    {
+      "family": 0,
+      "genome": "+.",
+      "split": "train",
+      "start": 0
+    },
+    {
+      "family": 1,
+      "genome": ">.",
+      "split": "train",
+      "start": 3
+    },
+    {
+      "family": 2,
+      "genome": "-.",
+      "split": "held_out",
+      "start": 6
+    },
+    {
+      "family": 3,
+      "genome": "<.",
+      "split": "train",
+      "start": 9
+    },
+    {
+      "family": 4,
+      "genome": "+.",
+      "split": "train",
+      "start": 12
+    }
+  ],
+  "features": {
+    "float64_le_sha256": "b6ffeb416d1e6a81288f81a331ef07c576054e5bae82a8aa4aefd67b4cbd197c",
+    "order": [
+      "output_tail_bytes",
+      "energy",
+      "temperature",
+      "entropy",
+      "branch_rate",
+      "lambda_volatility",
+      "output_complexity",
+      "mutations",
+      "replications",
+      "dS_dt_ema",
+      "dK_dt_ema"
+    ],
+    "trace_length": 4,
+    "transform": "aurora_raw_v1"
+  },
+  "holdout_fraction": 0.2,
+  "pairs": [
+    {
+      "anchor": 0,
+      "negatives": [
+        5,
+        11
+      ],
+      "positive": 1
+    },
+    {
+      "anchor": 3,
+      "negatives": [
+        9,
+        13
+      ],
+      "positive": 4
+    },
+    {
+      "anchor": 9,
+      "negatives": [
+        3,
+        1
+      ],
+      "positive": 10
+    },
+    {
+      "anchor": 12,
+      "negatives": [
+        11,
+        3
+      ],
+      "positive": 13
+    }
+  ],
+  "row_ids": [
+    [
+      "demo",
+      0,
+      0,
+      0
+    ],
+    [
+      "demo",
+      0,
+      0,
+      10
+    ],
+    [
+      "demo",
+      0,
+      0,
+      15
+    ],
+    [
+      "demo",
+      1,
+      1,
+      0
+    ],
+    [
+      "demo",
+      1,
+      1,
+      10
+    ],
+    [
+      "demo",
+      1,
+      1,
+      15
+    ],
+    [
+      "demo",
+      2,
+      2,
+      0
+    ],
+    [
+      "demo",
+      2,
+      2,
+      10
+    ],
+    [
+      "demo",
+      2,
+      2,
+      15
+    ],
+    [
+      "demo",
+      3,
+      3,
+      0
+    ],
+    [
+      "demo",
+      3,
+      3,
+      10
+    ],
+    [
+      "demo",
+      3,
+      3,
+      15
+    ],
+    [
+      "demo",
+      4,
+      4,
+      0
+    ],
+    [
+      "demo",
+      4,
+      4,
+      10
+    ],
+    [
+      "demo",
+      4,
+      4,
+      15
+    ]
+  ],
+  "sampler_version": 1,
+  "seed": 0,
+  "stride": 10
+}
