@@ -206,20 +206,28 @@ def write_line(stream, data):
     stream.write(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
 
 
+def frozen_protocol(folder=HERE):
+    """The design and the machine-readable inputs are both preregistered."""
+    raw = (folder / PROTOCOL.name).read_bytes()
+    if sha256(raw).hexdigest() != "261551c8aea484be0f6278d5fb8e23d4797152476cd3e5e0c5e7a6b8c72a9b94":
+        raise ValueError("Configuration differs from the preregistration")
+    prose = (folder / "MUTATION_PROTOCOL.md").read_bytes()
+    if sha256(prose).hexdigest() != "a0c479ec22203d48573658596a68183e38e9512be9c644d128534d6d29585f07":
+        raise ValueError("Written protocol differs from the preregistration")
+    return json.loads(raw)
+
+
 def run(output):
     import matplotlib
     from mutation_plots import plot
 
     revision = git_revision()
-    raw = PROTOCOL.read_bytes()
-    if sha256(raw).hexdigest() != "261551c8aea484be0f6278d5fb8e23d4797152476cd3e5e0c5e7a6b8c72a9b94":
-        raise ValueError("Configuration differs from the preregistration")
-    plan = json.loads(raw)
+    plan = frozen_protocol()
     jobs = schedule(plan)
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError("Use an empty directory for a new run")
-    (output / PROTOCOL.name).write_bytes(raw)
+    (output / PROTOCOL.name).write_bytes(PROTOCOL.read_bytes())
     (output / "MUTATION_PROTOCOL.md").write_bytes((HERE / "MUTATION_PROTOCOL.md").read_bytes())
     rows = []
     with ((output / "searches.jsonl").open("w", encoding="utf-8") as searches,

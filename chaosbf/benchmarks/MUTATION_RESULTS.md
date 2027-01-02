@@ -70,6 +70,44 @@ resolution. The percentile bootstrap has no variation in an all-positive
 stratum. All subgroup and sensitivity intervals are descriptive and unadjusted.
 The figures cannot establish a universal success rate for arbitrary genomes.
 
+## Did either program use its seed?
+
+**Exploratory analysis after the registered run.** The original 45/72
+estimate includes 23 searches in which neither VM advanced its random
+number generator (RNG) in any fresh trial. All 23 had positive v1 means.
+For the remaining searches, 22 of 49 had positive v1 means. A fresh seed
+cannot perturb an execution that never consults it.
+
+| Winner and parent on fresh seeds | Searches | Positive v1 | Positive v2 | Positive on both |
+| --- | ---: | ---: | ---: | ---: |
+| Neither RNG state changed | 23 | 23 | 0 | 0 |
+| At least one RNG state changed | 49 | 22 | 16 | 9 |
+
+The split compares each VM's RNG state before and after execution, without
+drawing extra numbers. State changes do not guarantee output changes.
+22 of the 23 unchanged cases came from the minimal stratum. Founder and
+edit composition differ, so these groups cannot isolate a causal effect
+of randomness. The registered denominator and estimates remain unchanged.
+
+Among the 49 searches with RNG activity, the mean v1 winner gain was
++0.085 (descriptive 95% search bootstrap interval [−0.040, +0.228]).
+The paired winner-minus-comparator mean was +0.083 [−0.050, +0.222].
+Across all searches, 42 winner means changed sign between v1 and v2,
+one became zero and nine were positive under both. Only search 530047
+won a strict majority of fresh trials under both scores (23/32 and 21/32).
+This last criterion is post hoc. Use new, reserved data for confirmation.
+
+### A counter loses to 320 zeros
+
+Open search 530008, fresh seed 531256. The parent `+.` counts up from
+byte 1 through 106. The child `..` emits 320 zero bytes. On all 32 fresh
+seeds the child's v1 gain is +9.994 and its v2 gain is −38.415. The
+child's final buffer saves 307 bytes under compression and has zero
+empirical byte entropy. The scores also depend on when the buffer changes.
+In 21 of the 24 minimal searches the winning child's final buffer had a
+single distinct byte on every fresh seed. A high v1 score is compatible
+with very repetitive output.
+
 ## Reproduce and inspect
 
 The [tested runner](https://github.com/Tnsr-Q/ChaosBF/commit/e9c8911c5e0ff760e99a481014cac90321487e2f)
@@ -80,12 +118,30 @@ Run from the repository root into a new directory.
 python3 -m pip install -r requirements.txt numpy==2.3.5 matplotlib==3.10.8
 python3 -m unittest discover -s chaosbf/tests -p test_independent_mutations.py
 python3 chaosbf/benchmarks/independent_mutations.py --output results/mutations
+python3 chaosbf/benchmarks/mutation_audit.py results/mutations --report results/inspection
 ```
 
 The [workflow](../../.github/workflows/independent-mutations.yml) publishes
 the same bundle as the `independent-mutations` artifact. Regenerate both
-figures directly from its extracted rows and summary with
-`python3 chaosbf/benchmarks/mutation_plots.py results/mutations`.
+figures from the extracted rows and summary with
+`python3 chaosbf/benchmarks/mutation_plots.py results/mutations`. These
+renders go into `rerendered/` so a different Matplotlib build cannot
+overwrite the figures covered by the original manifest.
+
+Run the audit on the extracted bundle without regenerating it first.
+It checks file digests and both frozen protocol files, regenerates the
+searches, reconstructs comparator draws, reruns all selected programs,
+recomputes both scores from output samples, and compares the saved rows
+and aggregate statistics. It shares the grid, VM and aggregate estimator
+with the runner. It cannot authenticate an author's identity or the Git
+revision from a self-reported manifest. Keep the CI run link for provenance.
+
+The optional `--report` path must be new. Open `index.html` offline to
+inspect every winner, its seed outcomes and the replayed final buffers.
+`searches.png` shows every fresh trial in search order. `diagnostics.json`
+keeps the exploratory analyses separate. CI publishes these three files
+in the `mutation-explorer` artifact. The RNG states and bytes come from
+the checked rerun. The registered tables are read-only.
 
 | File | Contents |
 | --- | --- |

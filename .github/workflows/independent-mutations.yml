@@ -7,6 +7,15 @@ on:
       - 'chaosbf/benchmarks/mutation_*'
       - 'chaosbf/benchmarks/MUTATION_*'
       - 'chaosbf/tests/test_independent_mutations.py'
+      - 'chaosbf/tests/test_mutation_audit.py'
+      - 'chaosbf/tests/check_mutation_explorer.py'
+      - 'chaosbf/src/chaosbf_v3.py'
+      - 'chaosbf/src/fitness_analysis.py'
+      - 'chaosbf/src/grid_contracts.py'
+      - 'chaosbf/src/grid_archive.py'
+      - 'chaosbf/src/zoom_grid_map_elites.py'
+      - 'chaosbf/src/lineage_observatory.py'
+      - 'chaosbf/src/rng_streams.py'
       - '.github/workflows/independent-mutations.yml'
   workflow_dispatch:
 
@@ -27,14 +36,28 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-      - run: python -m pip install -r requirements.txt numpy==2.3.5
+      - run: python -m pip install -r requirements.txt numpy==2.3.5 matplotlib==3.10.8 playwright==1.62.0
       - name: Exercise selection, replay and cluster inference
-        run: python3 -m unittest discover -s chaosbf/tests -p test_independent_mutations.py
+        run: |
+          python3 -m unittest discover -s chaosbf/tests -p test_independent_mutations.py
+          python3 -m unittest discover -s chaosbf/tests -p test_mutation_audit.py
       - name: Run all preregistered searches and paired replays
         run: python3 chaosbf/benchmarks/independent_mutations.py --output "$RUNNER_TEMP/mutations"
+      - name: Verify the recorded rows and assemble the offline explorer
+        run: python3 chaosbf/benchmarks/mutation_audit.py "$RUNNER_TEMP/mutations" --report "$RUNNER_TEMP/inspection"
       - name: Publish search rows, trial pairs, selection audit, estimates and figures
         uses: actions/upload-artifact@v4
         with:
           name: independent-mutations
           path: ${{ runner.temp }}/mutations/
+          if-no-files-found: error
+      - name: Exercise the offline explorer on desktop and mobile
+        run: |
+          python3 -m playwright install --with-deps chromium webkit
+          python3 chaosbf/tests/check_mutation_explorer.py "$RUNNER_TEMP/inspection/index.html"
+      - name: Publish explorer and post hoc diagnostics separately
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutation-explorer
+          path: ${{ runner.temp }}/inspection/
           if-no-files-found: error
