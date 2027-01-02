@@ -60,7 +60,9 @@ python "$repo/chaosbf/src/zoom_grid_map_elites.py" --n-dims 6 --model runs/encod
 ```
 
 Keep the `_metadata.json` sidecar beside the weights. Model v1 declares a dense
-ReLU encoder with a linear latent layer and reconstruction training. Its input
+ReLU encoder with a linear latent layer. Its training field identifies
+reconstruction training or the versioned [temporal objective](temporal_training.md).
+Both use the same inference transform. The input
 starts with the final `trace_length` output bytes divided by 255, left-aligned
 and zero-padded. The following state features are ordered as energy / 200,
 temperature, entropy / 10, branch rate (−1 if unavailable), branch volatility
@@ -94,5 +96,5 @@ interface. Exact resume state would require a separate checkpoint contract.
 
 Phase 2 consumers should use the explicit fitness, feature, cost, and model
 references when comparing runs. Changes to preprocessing or scores require a
-new contract version. Contrastive optimization and model refresh remain
-Phase 2 backlog work.
+new contract version. [Temporal training](temporal_training.md) runs offline.
+Refreshing an encoder during a search remains Phase 2 backlog work.

@@ -37,6 +37,15 @@ jobs:
         run: python3 -m unittest discover -s chaosbf/tests -p test_window_entropy.py
       - name: Run combined Python regression suite
         run: python3 -m unittest discover -s chaosbf/tests
+      - name: Replay temporal pairs and measure AURORA gradients and held-out performance
+        run: |
+          out="$RUNNER_TEMP/phase1-python/temporal"
+          mkdir -p "$out"
+          git rev-parse HEAD > "$out/revision.txt"
+          python3 -c 'import sys, numpy; print(sys.version, numpy.__version__)' > "$out/runtime.txt"
+          python3 chaosbf/tests/test_temporal_pairs.py --manifest > "$out/temporal-pairs-v1.json"
+          cmp "$out/temporal-pairs-v1.json" chaosbf/tests/fixtures/temporal-pairs-v1.json
+          python3 chaosbf/tests/test_temporal_training.py --evidence "$out/temporal_training_results.json"
       - name: Run required Phase 1 checks
         run: python3 chaosbf/tests/validation_suite.py --verbose --output "$RUNNER_TEMP/phase1-python/validation.json"
       - name: Validate archive regression fixtures
