@@ -27,6 +27,71 @@ STATE_FEATURE_ORDER = (
 WEIGHTS = ("W_enc1", "b_enc1", "W_enc2", "b_enc2", "W_dec1", "b_dec1", "W_dec2", "b_dec2")
 
 
+def _parameter(value, *, positive=False):
+    if (type(value) not in (int, float) or not 0 <= value <= float(np.finfo(float).max)
+            or (positive and value == 0)):
+        raise ValueError("Expected a finite positive parameter (alpha may be zero).")
+
+
+def validate_training(training):
+    """Accept original reconstruction metadata and the versioned joint objective."""
+    if training == "reconstruction":
+        return
+    fields = {"objective", "version", "alpha", "tau", "epochs", "batch_size", "learning_rate", "dataset_sha256"}
+    if (not isinstance(training, dict) or set(training) != fields
+            or training["objective"] != "temporal_infonce" or type(training["version"]) is not int
+            or training["version"] != 1 or not isinstance(training["dataset_sha256"], str)
+            or len(training["dataset_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in training["dataset_sha256"])
+            or any(type(training[k]) is not int or training[k] < 1 for k in ("epochs", "batch_size"))):
+        raise ValueError("Invalid AURORA training metadata.")
+    _parameter(training["alpha"])
+    _parameter(training["tau"], positive=True)
+    _parameter(training["learning_rate"], positive=True)
+
+
+def info_nce(z, pairs, tau=0.1):
+    """Mean cosine InfoNCE, latent gradient and count of valid terms.
+
+    Each triple indexes the same latent matrix. A row can appear in several
+    terms or roles. A pair with no negatives contributes neither loss nor count.
+    """
+    _parameter(tau, positive=True)
+    z = np.asarray(z, dtype=np.float64)
+    if z.ndim != 2 or not z.shape[1] or not np.isfinite(z).all():
+        raise ValueError("Expected a finite latent matrix.")
+    lengths = np.hypot.reduce(z, axis=1, keepdims=True)
+    denom = np.maximum(lengths, 1e-8)
+    unit = z / denom
+    du = np.zeros_like(z)
+    loss, count = 0.0, 0
+    for anchor, positive, negatives in pairs:
+        if not len(negatives):
+            continue
+        candidates = [positive, *negatives]
+        if any(not 0 <= i < len(z) for i in [anchor, *candidates]):
+            raise ValueError("Invalid temporal pair index.")
+        similarities = unit[candidates] @ unit[anchor]
+        logits = (similarities - similarities.max()) / tau
+        exp = np.exp(logits)
+        total = exp.sum()
+        loss += np.log(total) - logits[0]
+        diff = exp / total
+        diff[0] -= 1
+        diff /= tau
+        du[anchor] += diff @ unit[candidates]
+        np.add.at(du, candidates, diff[:, None] * unit[anchor])
+        count += 1
+
+    # Below the norm floor the denominator is constant. Otherwise use the
+    # derivative of normalization, projecting onto the tangent plane.
+    projection = unit * (unit * du).sum(axis=1, keepdims=True)
+    dz = (du - np.where(lengths > 1e-8, projection, 0)) / denom
+    if not np.isfinite(loss) or not np.isfinite(dz).all():
+        raise ValueError("Nonfinite InfoNCE loss or gradient.")
+    return float(loss / max(1, count)), dz / max(1, count), count
+
+
 class TinyAutoencoder:
     """
     Minimal autoencoder for learning behavioral descriptors.
@@ -96,58 +161,77 @@ class TinyAutoencoder:
         x_recon = self.decode(z)
         return z, x_recon
     
+    def _encoder_gradients(self, x, hidden, dz):
+        dh = (dz @ self.W_enc2.T) * self.relu_grad(hidden)
+        return dict(W_enc1=x.T @ dh, b_enc1=dh.sum(axis=0),
+                    W_enc2=hidden.T @ dz, b_enc2=dz.sum(axis=0))
+
+    def gradients(self, x, *, pairs=(), features=None, alpha=0.1, tau=0.1):
+        """Evaluate MSE on x and InfoNCE on indexed features, without updates."""
+        _parameter(alpha)
+        _parameter(tau, positive=True)
+        if (x.ndim != 2 or x.shape[1] != self.input_dim or not len(x)
+                or not np.isfinite(x).all()):
+            raise ValueError("Invalid reconstruction batch.")
+        hidden = self.relu(x @ self.W_enc1 + self.b_enc1)
+        z = hidden @ self.W_enc2 + self.b_enc2
+        decoded = self.relu(z @ self.W_dec1 + self.b_dec1)
+        residual = decoded @ self.W_dec2 + self.b_dec2 - x
+        mse = float(np.mean(residual ** 2))
+        dx = 2 * residual / x.size
+        dh = (dx @ self.W_dec2.T) * self.relu_grad(decoded)
+        grads = dict(W_dec2=decoded.T @ dx, b_dec2=dx.sum(axis=0),
+                     W_dec1=z.T @ dh, b_dec1=dh.sum(axis=0))
+        grads.update(self._encoder_gradients(x, hidden, dh @ self.W_dec1.T))
+
+        nce, count, nce_norm = 0.0, 0, 0.0
+        if pairs:
+            # Positive and negative examples can be outside the reconstruction
+            # minibatch. Encode only the unique rows needed, with the same weights.
+            source = x if features is None else features
+            ids = sorted({i for a, p, ns in pairs for i in (a, p, *ns)})
+            if ids[0] < 0 or ids[-1] >= len(source):
+                raise ValueError("Invalid temporal pair index.")
+            index = {j: i for i, j in enumerate(ids)}
+            local = [(index[a], index[p], [index[n] for n in ns]) for a, p, ns in pairs]
+            aux = source[ids]
+            h = self.relu(aux @ self.W_enc1 + self.b_enc1)
+            nce, dz, count = info_nce(h @ self.W_enc2 + self.b_enc2, local, tau)
+            extra = self._encoder_gradients(aux, h, dz)
+            nce_norm = float(np.linalg.norm(np.concatenate([g.ravel() for g in extra.values()])))
+            for name, g in extra.items():
+                grads[name] += alpha * g
+        norms = {name: float(np.linalg.norm(g)) for name, g in grads.items()}
+        loss = mse + alpha * nce
+        if not np.isfinite([loss, nce_norm, *norms.values()]).all():
+            raise ValueError("Nonfinite objective or gradient.")
+        metrics = dict(mse=mse, info_nce=nce, loss=loss, usable_pairs=count,
+                       contrastive_grad_norm=nce_norm, gradient_norms=norms)
+        return metrics, grads
+
+    def train_batch(self, x, *, pairs=(), features=None, alpha=0.1, tau=0.1):
+        """Commit all eight SGD updates together after checking finiteness."""
+        _parameter(self.lr, positive=True)
+        with np.errstate(over="ignore", invalid="ignore"):
+            metrics, grads = self.gradients(x, pairs=pairs, features=features, alpha=alpha, tau=tau)
+            updated = {name: getattr(self, name) - self.lr * grads[name] for name in WEIGHTS}
+        if not all(w.flags.writeable for w in (getattr(self, k) for k in WEIGHTS)):
+            raise ValueError("Cannot update a frozen model.")
+        if not all(np.isfinite(w).all() for w in updated.values()):
+            raise ValueError("Nonfinite autoencoder update.")
+        self.__dict__.update(updated)
+        return metrics
+
     def train_step(self, x: np.ndarray) -> float:
-        """Single training step with backpropagation."""
-        # Forward pass
-        h_enc1 = self.relu(x @ self.W_enc1 + self.b_enc1)
-        z = h_enc1 @ self.W_enc2 + self.b_enc2
-        h_dec1 = self.relu(z @ self.W_dec1 + self.b_dec1)
-        x_recon = h_dec1 @ self.W_dec2 + self.b_dec2
-        
-        # Compute loss (MSE)
-        loss = np.mean((x - x_recon) ** 2)
-        
-        # Backward pass
-        # Output layer
-        d_x_recon = 2 * (x_recon - x) / x.size
-        d_W_dec2 = h_dec1.T @ d_x_recon
-        d_b_dec2 = np.sum(d_x_recon, axis=0)
-        
-        # Decoder hidden layer
-        d_h_dec1 = d_x_recon @ self.W_dec2.T
-        d_h_dec1 *= self.relu_grad(h_dec1)
-        d_W_dec1 = z.T @ d_h_dec1
-        d_b_dec1 = np.sum(d_h_dec1, axis=0)
-        
-        # Latent layer
-        d_z = d_h_dec1 @ self.W_dec1.T
-        d_W_enc2 = h_enc1.T @ d_z
-        d_b_enc2 = np.sum(d_z, axis=0)
-        
-        # Encoder hidden layer
-        d_h_enc1 = d_z @ self.W_enc2.T
-        d_h_enc1 *= self.relu_grad(h_enc1)
-        d_W_enc1 = x.T @ d_h_enc1
-        d_b_enc1 = np.sum(d_h_enc1, axis=0)
-        
-        # Update weights
-        self.W_dec2 -= self.lr * d_W_dec2
-        self.b_dec2 -= self.lr * d_b_dec2
-        self.W_dec1 -= self.lr * d_W_dec1
-        self.b_dec1 -= self.lr * d_b_dec1
-        self.W_enc2 -= self.lr * d_W_enc2
-        self.b_enc2 -= self.lr * d_b_enc2
-        self.W_enc1 -= self.lr * d_W_enc1
-        self.b_enc1 -= self.lr * d_b_enc1
-        
-        return loss
-    
+        """Original reconstruction-only interface."""
+        return self.train_batch(x)["loss"]
+
     def fit(self, X: np.ndarray, epochs: int = 100, batch_size: int = 32,
             verbose: bool = True, use_contrastive: bool = False,
             contrastive_weight: float = 0.1):
-        """Train on reconstruction loss. Contrastive training is deferred to Phase 2."""
+        """Train on reconstruction loss using unpaired inputs."""
         if use_contrastive:
-            raise ValueError("Contrastive training is unsupported until Phase 2.")
+            raise ValueError("Contrastive training requires paired rows. Use train_temporal(dataset).")
         if (X.ndim != 2 or X.shape[1] != self.input_dim or not len(X)
                 or not np.isfinite(X).all()):
             raise ValueError("Expected nonempty finite training data matching the input dimension.")
@@ -236,6 +320,7 @@ class AURORADescriptors:
         )
         
         self.is_trained = False
+        self.training = "reconstruction"
         
         # Coverage tracking
         self.latent_samples = []  # Store latent coordinates for coverage analysis
@@ -347,7 +432,7 @@ class AURORADescriptors:
     ):
         """Train the autoencoder on genome data."""
         if use_contrastive:
-            raise ValueError("Contrastive training is unsupported until Phase 2.")
+            raise ValueError("Contrastive training requires paired rows. Use train_temporal(dataset).")
         if epochs < 1 or batch_size < 1 or not genomes:
             raise ValueError("Training requires genomes, positive epochs and a positive batch size.")
         # Collect training data
@@ -359,10 +444,35 @@ class AURORADescriptors:
         
         self.ae.fit(X, epochs=epochs, batch_size=batch_size, verbose=verbose)
         self.is_trained = True
+        self.training = "reconstruction"
         
         if verbose:
             print(f"Training complete. Final loss: {self.ae.losses[-1]:.6f}")
     
+    def train_temporal(self, dataset, *, epochs=100, batch_size=32, alpha=0.1, tau=0.1):
+        """Fit on verified temporal pairs and return a replayable minibatch log."""
+        if not len(dataset.train_indices) or dataset.X.shape[1] != self.input_dim:
+            raise ValueError("Expected training rows matching the AURORA feature layout.")
+        manifest = dataset.manifest()
+        digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, allow_nan=False).encode())
+        training = dict(objective="temporal_infonce", version=1, alpha=alpha, tau=tau,
+                        epochs=epochs, batch_size=batch_size, learning_rate=self.ae.lr,
+                        dataset_sha256=digest.hexdigest())
+        validate_training(training)
+        log = []
+        for epoch in range(epochs):
+            total = 0.0
+            for indices, pairs in dataset.batches(batch_size, epoch=epoch):
+                metrics = self.ae.train_batch(dataset.X[indices], features=dataset.X, pairs=pairs,
+                                              alpha=alpha, tau=tau)
+                total += metrics["loss"] * len(indices)
+                log.append(dict(epoch=epoch, indices=list(map(int, indices)), **metrics))
+            self.ae.losses.append(total / len(dataset.train_indices))
+        self.training = training
+        self.is_trained = True
+        return dict(version=1, training=deepcopy(training), dataset=manifest, batches=log,
+                    model_seed=self.seed, model_sha256=self.reference()["sha256"])
+
     def compute_descriptors(self, cbf: ChaosBFv3, track_coverage: bool = False) -> Tuple[float, float]:
         """
         Compute learned behavioral descriptors for a ChaosBF run.
@@ -494,7 +604,7 @@ class AURORADescriptors:
             'hidden_dim': self.ae.hidden_dim,
             'latent_dim': self.latent_dim,
             'is_trained': self.is_trained,
-            'training': 'reconstruction',
+            'training': deepcopy(self.training),
             'architecture': 'dense_relu_dense',
             'feature_order': ['output_tail_bytes', *STATE_FEATURE_ORDER],
             'transform': 'aurora_raw_v1',
@@ -549,6 +659,10 @@ class AURORADescriptors:
         candidate.input_dim = model.input_dim
         candidate.is_trained = is_trained
         candidate.ae = model
+        candidate.training = metadata.get("training")
+        validate_training(candidate.training)
+        if isinstance(candidate.training, dict):
+            model.lr = candidate.training["learning_rate"]
         for field, value in candidate.reference().items():
             if metadata.get(field) != value:
                 raise ValueError(f"Incompatible AURORA model metadata: {field}.")
@@ -573,6 +687,7 @@ class AURORADescriptors:
 
         snapshot = copy(self)
         snapshot.ae = deepcopy(model)
+        snapshot.training = deepcopy(self.training)
         snapshot.latent_samples = []
         for name in weights:
             getattr(snapshot.ae, name).flags.writeable = False
@@ -593,11 +708,54 @@ def main():
     parser.add_argument('--output', default='aurora_model.npz',
                        help='Output model file')
     
+    temporal = parser.add_argument_group("Temporal training from recorded observations")
+    temporal.add_argument("--temporal", type=Path, help="Verified input trajectory (.jsonl or .jsonl.gz)")
+    temporal.add_argument("--archive", type=Path, help="Source grid archive for --temporal")
+    temporal.add_argument("--alpha", type=float, help="InfoNCE weight (default 0.1, use 0 for control)")
+    temporal.add_argument("--tau", type=float, help="Cosine temperature (default 0.1)")
+    temporal.add_argument("--holdout-fraction", type=float, help="Fraction of founder components to hold out (default 0.2)")
+    temporal.add_argument("--strict-contrastive", action="store_true", help="Require at least one usable pair")
+    parser.add_argument("--batch-size", type=int, default=32)
     add_trajectory_arguments(parser)
     args = parser.parse_args()
     
     if args.steps < 0:
         parser.error("--steps must be nonnegative")
+
+    if args.temporal:
+        from temporal_pairs import build_dataset
+        from trajectory import read_trajectory
+
+        if args.genomes or args.genome_file or args.trajectory:
+            parser.error("Use --temporal separately from genome collection.")
+        try:
+            encoder = AURORADescriptors(seed=args.seed)
+            weights, metadata = encoder._model_paths(args.output)
+            report = weights.with_name(weights.stem + "_training.json")
+            sources = {p.resolve() for p in (args.temporal, args.archive) if p}
+            if any(p.resolve() in sources for p in (weights, metadata, report)):
+                parser.error("Use distinct paths for model outputs and temporal inputs.")
+            archive = None
+            if args.archive:
+                archive = json.loads(args.archive.read_text(encoding="utf-8"))
+                if archive.get("kind") == "chaosbf_lineage":
+                    archive = archive["archive"]
+            data = build_dataset(read_trajectory(args.temporal, archive),
+                                 stride=args.trajectory_stride, seed=args.seed,
+                                 holdout_fraction=0.2 if args.holdout_fraction is None else args.holdout_fraction,
+                                 strict=args.strict_contrastive)
+            log = encoder.train_temporal(data, epochs=args.epochs, batch_size=args.batch_size,
+                                         alpha=0.1 if args.alpha is None else args.alpha,
+                                         tau=0.1 if args.tau is None else args.tau)
+            encoder.save(weights)
+            report.write_text(json.dumps(log, allow_nan=False) + "\n", encoding="utf-8")
+            print(f"Temporal training log saved to {report}")
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            parser.error(str(exc))
+        return
+    if (args.archive or args.strict_contrastive or args.holdout_fraction is not None
+            or args.alpha is not None or args.tau is not None):
+        parser.error("Temporal options require --temporal.")
 
     # Get genomes
     if args.genome_file:
@@ -638,7 +796,7 @@ def main():
         aurora.train(
             genomes=genomes,
             steps=args.steps,
-            epochs=args.epochs,
+            epochs=args.epochs, batch_size=args.batch_size,
             cost_policy=args.cost_policy, recorder=recorder,
             verbose=True
         )

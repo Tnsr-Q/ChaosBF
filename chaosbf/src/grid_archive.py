@@ -32,7 +32,7 @@ def validate_archive(data):
     import math
     from grid_contracts import GRID_FEATURE_VERSION, LATENT_AXES, MANUAL_AXES
     from chaosbf_v3 import _COST_POLICIES, FITNESS_VERSION
-    from aurora import MODEL_VERSION, STATE_FEATURE_ORDER
+    from aurora import MODEL_VERSION, STATE_FEATURE_ORDER, validate_training
 
     def fail(path, detail):
         raise ValueError(f"{path}: {detail}")
@@ -78,9 +78,13 @@ def validate_archive(data):
     if model is not None:
         if not isinstance(model, dict):
             fail("contract.model", "expected a model reference")
+        try:
+            validate_training(model.get("training"))
+        except ValueError as exc:
+            fail("contract.model.training", str(exc))
         for key, value in (("version", MODEL_VERSION), ("latent_dim", 2), ("state_features", 10),
                            ("is_trained", True), ("transform", "aurora_raw_v1"),
-                           ("architecture", "dense_relu_dense"), ("training", "reconstruction"),
+                           ("architecture", "dense_relu_dense"),
                            ("feature_order", ["output_tail_bytes", *STATE_FEATURE_ORDER])):
             if model.get(key) != value or (isinstance(value, bool) and type(model.get(key)) is not bool):
                 fail("contract.model." + key, "incompatible model metadata")
