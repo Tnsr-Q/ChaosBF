@@ -80,3 +80,9 @@ See the [results, data dictionary and reproduction commands](MUTATION_RESULTS.md
 for the 72-search study, including unchanged controls and v2 rescoring.
 Run [the evidence audit](mutation_audit.py) with `--report` to inspect all
 winning edits offline, including which executions used their random seed.
+
+## Cross-score confirmation
+
+[Search 530047](CONFIRMATION_RESULTS.md) retests one exploratory edit on
+1,024 reserved seeds, then screens 48 independent founder populations.
+The [preregistration](CONFIRMATION_PROTOCOL.md) separates the two experiments.
