@@ -96,5 +96,5 @@ interface. Exact resume state would require a separate checkpoint contract.
 
 Phase 2 consumers should use the explicit fitness, feature, cost, and model
 references when comparing runs. Changes to preprocessing or scores require a
-new contract version. Contrastive optimization and model refresh remain
-Phase 2 backlog work.
+new contract version. [Temporal training](temporal_training.md) runs offline.
+Refreshing an encoder during a search remains Phase 2 backlog work.

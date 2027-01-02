@@ -59,7 +59,10 @@ are zero-based positions in that list. Each evaluation's `start` points
 to tick zero. Its split applies until the next evaluation. The feature
 digest covers little-endian float64 rows in matrix order.
 
+The sampler was tested at `a5e40e93535c5687ea0c093dfccedbadd764007b`.
 Run from the repository root with the project requirements installed.
+The Python workflow publishes the regenerated manifest and training
+measurements in the `temporal` folder of `phase1-python-validation`.
 
 ```sh
 git rev-parse HEAD
