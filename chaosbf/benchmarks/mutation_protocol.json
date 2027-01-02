@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "search_seed_start": 530000,
+  "searches_per_stratum": 24,
+  "fresh_seed_start": 531000,
+  "trials_per_search": 32,
+  "strata": [
+    {
+      "name": "minimal",
+      "founders": [
+        "+.",
+        "+.>.",
+        ".+.++",
+        "+++."
+      ]
+    },
+    {
+      "name": "branch_rich",
+      "founders": [
+        "++[>+<-].>{+.:;}.?*.",
+        ":+[>+<-];.>.<{+}.?=",
+        "{?}{.}{?}^=v=.>:;..",
+        "*=@=:{;}.>+.?.<+:."
+      ]
+    },
+    {
+      "name": "replication_rich",
+      "founders": [
+        "********************",
+        "******************::",
+        "******************..",
+        "******************>>"
+      ]
+    }
+  ],
+  "run": {
+    "energy": 320.0,
+    "temperature": 0.65,
+    "steps": 360,
+    "cost_policy": 2,
+    "use_metropolis": true,
+    "bins": 8,
+    "depth": 4,
+    "occupancy_threshold": 10,
+    "improvement_delta": 0.1,
+    "offspring": 120
+  },
+  "comparator_seed_start": 540000,
+  "bootstrap_seed": 550000,
+  "bootstrap_draws": 20000,
+  "primary": "winner_v1_fresh_mean_positive",
+  "excluded_demo_genomes": [
+    "=@[;,.@].^{;>+#}+?~.",
+    "=@[;,.@].^{;>?#}+?~."
+  ]
+}

@@ -71,3 +71,12 @@ radius tuning recorded no completed windows. The controller-off comparison
 therefore leaves controller effects unobserved at this horizon. The best
 fitness improved in one baseline pair and tied in eleven for both budgets.
 These short runs leave the historical adaptive discovery claim unverified.
+
+## Independent mutation experiments
+
+The [frozen mutation protocol](MUTATION_PROTOCOL.md) selects one winning
+edit per independent search and compares it with a random eligible event.
+See the [results, data dictionary and reproduction commands](MUTATION_RESULTS.md)
+for the 72-search study, including unchanged controls and v2 rescoring.
+Run [the evidence audit](mutation_audit.py) with `--report` to inspect all
+winning edits offline, including which executions used their random seed.
