@@ -15,6 +15,34 @@ verification work required before Phase 2. The review starts from
 | [Rust/WASM](chaosbf_wasm/) | Experimental implementation with its own runtime semantics. The shipped browser demo still needs end-to-end verification. |
 | Search and analysis | Prototype modules exist. The [roadmap](#roadmap) separates pending tests and planned features from the interpreter examples. |
 
+## When 320 zero bytes beat a counter
+
+**In 23 of the 45 winning edits that held up on fresh seeds, neither
+program advanced its random number generator on any of the 32 trials.**
+Changing the seed gave those executions the same test each time.
+
+In search **530008**, the parent `+.` emitted the bytes 1 through 106. One
+edit turned it into `..`, which emitted 320 zeros. Fitness v1 rewards
+compression savings once the buffer reaches 20 bytes. The zeros saved 307
+bytes under compression. Fitness v2 uses byte entropy throughout, so a
+constant buffer scores zero. The winner flipped on every fresh trial.
+
+| Program | Distinct bytes | Fitness v1 | Fitness v2 |
+| --- | ---: | ---: | ---: |
+| Parent `+.` | 106 | −0.083 | 38.415 |
+| Child `..` | 1 | 9.911 | 0.000 |
+
+The [preregistered experiment](chaosbf/benchmarks/MUTATION_PROTOCOL.md)
+found a positive mean v1 gain in **45 of 72 independent searches** (62.5%,
+95% bootstrap interval 51.4–73.6%). The RNG split is exploratory. Among the
+49 searches with RNG activity, 22 winners held up (44.9%). Their mean v1
+gain was +0.085 [−0.040, +0.228]. Founder groups differed substantially,
+so this comparison cannot isolate the effect of randomness.
+
+[Explore the results](chaosbf/benchmarks/MUTATION_RESULTS.md) or download
+`mutation-explorer` from a successful [experiment workflow](https://github.com/Tnsr-Q/ChaosBF/actions/workflows/independent-mutations.yml).
+Extract it, open `index.html` offline and switch scores on search 530008.
+
 ## Quick start
 
 From the repository root, use Python 3 with `venv` (tested with Python 3.12).
