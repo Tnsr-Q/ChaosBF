@@ -190,8 +190,10 @@ The default grid indexes four VM measurements.
 
 Use `--n-dims 6 --model path/to/model.npz` to append both AURORA coordinates.
 The model needs the companion `_metadata.json` file produced by
-`chaosbf/src/aurora.py`, which trains on reconstruction loss. The search
-uses a frozen copy of the trained encoder. Each axis uses fixed bounds of
+`chaosbf/src/aurora.py`. It trains on reconstruction loss by default. For a
+controlled comparison, [pair recorded observations](chaosbf/docs/temporal_pairs.md)
+and [train with temporal InfoNCE](chaosbf/docs/temporal_training.md). The
+search uses a frozen copy of the trained encoder. Each axis uses fixed bounds of
 −3 to 3 for indexing. The JSON export retains the original coordinates.
 
 Each occupied leaf keeps its history and a single champion. Equal scores
